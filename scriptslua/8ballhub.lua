@@ -59,6 +59,7 @@ local pool = {
     ghostOut = nil, ghostCircle = nil, ghostInner = nil,
     pocketOut = nil, pocketRing = nil,
     invalidRing = nil, invalidX1 = nil, invalidX2 = nil, invalidText = nil,
+    powerText = nil,
     hudBg = nil, hudBorder = nil, hudDot = nil, hudText = nil, hudStatus = nil,
 }
 
@@ -113,6 +114,14 @@ pool.invalidText.Center = true
 pool.invalidText.Outline = true
 pool.invalidText.Color = colors.invalid
 pool.invalidText.Text = "WRONG BALL"
+
+pool.powerText = Drawing.new("Text")
+pool.powerText.Visible = false
+pool.powerText.Size = 13
+pool.powerText.Center = true
+pool.powerText.Outline = true
+pool.powerText.Color = Color3.fromRGB(0, 255, 160)
+pool.powerText.Text = ""
 
 pool.hudBg = Drawing.new("Square")
 pool.hudBg.Visible = false
@@ -175,6 +184,7 @@ _G.INF_LINE_CLEANUP = function()
     pcall(function() pool.invalidX1:Remove() end)
     pcall(function() pool.invalidX2:Remove() end)
     pcall(function() pool.invalidText:Remove() end)
+    pcall(function() pool.powerText:Remove() end)
     pcall(function() pool.hudBg:Remove() end)
     pcall(function() pool.hudBorder:Remove() end)
     pcall(function() pool.hudDot:Remove() end)
@@ -244,12 +254,14 @@ local function hideAllDrawings()
     pool.invalidX1.Visible = false
     pool.invalidX2.Visible = false
     pool.invalidText.Visible = false
+    pool.powerText.Visible = false
 end
 
 local CONFIG_IDS = {
     "inf_enabled", "inf_ghost", "inf_obj_line", "inf_cue_deflect",
-    "inf_pocket_check", "inf_block_invalid", "inf_hud", "inf_outline",
-    "inf_bounces", "inf_obj_bounces", "inf_thickness", "inf_opacity", "inf_style"
+    "inf_pocket_check", "inf_block_invalid", "inf_power_hint", "inf_hud",
+    "inf_outline", "inf_bounces", "inf_obj_bounces", "inf_thickness",
+    "inf_opacity", "inf_style"
 }
 
 local function SaveConfig()
@@ -305,6 +317,9 @@ UI.AddTab("8ball hub", function(tab)
 
     left:Toggle("inf_block_invalid", "Hide On Wrong Ball", true)
     left:Tip("Hides trajectory and marks opponent balls in red.")
+
+    left:Toggle("inf_power_hint", "Recommended Power %", true)
+    left:Tip("Shows ideal shot power and warns of scratch risk.")
 
     left:Toggle("inf_ghost", "Ghost Ball (Impact)", true)
     left:ColorPicker("inf_ghost_color", 1.0, 1.0, 1.0, 1.0, function(c)
@@ -541,6 +556,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local showObj = UI.GetValue("inf_obj_line")
     local showDeflect = UI.GetValue("inf_cue_deflect")
     local showPocket = UI.GetValue("inf_pocket_check")
+    local showPower = UI.GetValue("inf_power_hint")
     local styleIdx = UI.GetValue("inf_style") or 0
 
     local clothCF = cloth.CFrame
@@ -584,11 +600,13 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local mainIdx = 0
     local cx, cz = cbLocal.X, cbLocal.Z
     local curDx, curDz = dx, dz
+    local cueTravelStuds = 0
     local hitBallInfo, hitGhostX, hitGhostZ = nil, nil, nil
     local pocketed, pocketWorldPos = false, nil
 
     for bounce = 0, maxBounces do
         local hitType, hx, hz, nx, nz, hBall = raycastTable(cx, cz, curDx, curDz, balls, "CueBall", ballR, halfL, halfW)
+        cueTravelStuds = cueTravelStuds + math.sqrt((hx - cx)^2 + (hz - cz)^2)
         if not invalidShot then
             mainIdx = mainIdx + 1
             if mainIdx <= MAX_MAIN_SEGS then
@@ -672,6 +690,8 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
 
         local ox, oz = hitBallInfo.lx - hitGhostX, hitBallInfo.lz - hitGhostZ
         local oLen = math.sqrt(ox * ox + oz * oz)
+        local objTravelStuds = 0
+        local scratchRisk = false
         if oLen > 1e-6 then
             ox, oz = ox / oLen, oz / oLen
             if showObj then
@@ -679,6 +699,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                 local ocx, ocz, odx, odz = hitBallInfo.lx, hitBallInfo.lz, ox, oz
                 for b = 0, maxObjBounces do
                     local hType, ohx, ohz, onx, onz = raycastTable(ocx, ocz, odx, odz, balls, hitBallInfo.name, ballR, halfL, halfW)
+                    objTravelStuds = objTravelStuds + math.sqrt((ohx - ocx)^2 + (ohz - ocz)^2)
                     objIdx = objIdx + 1
                     if objIdx <= MAX_OBJ_SEGS then
                         drawWorldSegment(pool.objOut[objIdx], pool.obj[objIdx], toWorldY(ocx, ocz), toWorldY(ohx, ohz), objColor, thickness, opacity, useOutline)
@@ -693,6 +714,9 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                         break
                     end
                 end
+            else
+                local _, ohx, ohz = raycastTable(hitBallInfo.lx, hitBallInfo.lz, ox, oz, balls, hitBallInfo.name, ballR, halfL, halfW)
+                objTravelStuds = math.sqrt((ohx - hitBallInfo.lx)^2 + (ohz - hitBallInfo.lz)^2)
             end
 
             if showDeflect then
@@ -701,8 +725,29 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                 local tLen = math.sqrt(tx * tx + tz * tz)
                 if tLen > 0.02 then
                     tx, tz = tx / tLen, tz / tLen
-                    local _, dhx, dhz = raycastTable(hitGhostX, hitGhostZ, tx, tz, balls, hitBallInfo.name, ballR, halfL, halfW)
+                    local dType, dhx, dhz = raycastTable(hitGhostX, hitGhostZ, tx, tz, balls, hitBallInfo.name, ballR, halfL, halfW)
+                    if dType == "pocket" then scratchRisk = true end
                     drawWorldSegment(pool.deflectOut[1], pool.deflect[1], ghostWorld, toWorldY(dhx, dhz), deflectColor, math.max(1.8, thickness * 0.8), opacity * 0.95, useOutline)
+                end
+            end
+
+            if showPower then
+                local gs, gv = WorldToScreen(ghostWorld)
+                if gv then
+                    local cosT = math.clamp(curDx * ox + curDz * oz, 0.2, 1.0)
+                    local dCueIn = cueTravelStuds / 0.16
+                    local dObjIn = (objTravelStuds / 0.16) + 12.0
+                    local vReq = math.sqrt(2 * 4.826 * (dCueIn + dObjIn / (cosT * cosT * 0.90)))
+                    local pwrPct = math.clamp(math.floor(((vReq - 12) / 208) * 100 + 0.5), 12, 100)
+                    pool.powerText.Position = Vector2.new(gs.X, gs.Y - 26)
+                    if scratchRisk then
+                        pool.powerText.Text = string.format("PWR %d%% | SCRATCH", pwrPct)
+                        pool.powerText.Color = colors.invalid
+                    else
+                        pool.powerText.Text = string.format("PWR %d%%", pwrPct)
+                        pool.powerText.Color = pocketed and colors.pocket or Color3.fromRGB(0, 235, 255)
+                    end
+                    pool.powerText.Visible = true
                 end
             end
         end
