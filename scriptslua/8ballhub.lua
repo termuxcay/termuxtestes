@@ -46,8 +46,8 @@ local MAX_MAIN_SEGS = 16
 local MAX_OBJ_SEGS = 8
 local MAX_DEFLECT_SEGS = 4
 
-local hudX, hudY = 24, 24
-local hudW, hudH = 248, 74
+local hudX, hudY = 20, 20
+local hudW, hudH = 212, 28
 local dragging = false
 local dragOffX, dragOffY = 0, 0
 
@@ -57,9 +57,7 @@ local pool = {
     deflectOut = {}, deflect = {},
     ghostOut = nil, ghostCircle = nil, ghostInner = nil,
     pocketOut = nil, pocketRing = nil,
-    hudBg = nil, hudHeader = nil, hudBorder = nil, hudAccent = nil,
-    hudDivider = nil, hudDot = nil, hudTitle = nil, hudBadge = nil,
-    hudRow1 = nil, hudRow2 = nil,
+    hudBg = nil, hudBorder = nil, hudDot = nil, hudText = nil, hudStatus = nil,
 }
 
 local function makeLine(thickness, color)
@@ -106,37 +104,17 @@ pool.pocketRing = makeCircle(15, false, 2.8, colors.pocket)
 pool.hudBg = Drawing.new("Square")
 pool.hudBg.Visible = false
 pool.hudBg.Filled = true
-pool.hudBg.Color = Color3.fromRGB(13, 15, 22)
-pool.hudBg.Transparency = 0.90
+pool.hudBg.Color = Color3.fromRGB(14, 16, 22)
+pool.hudBg.Transparency = 0.88
 pool.hudBg.Size = Vector2.new(hudW, hudH)
-
-pool.hudHeader = Drawing.new("Square")
-pool.hudHeader.Visible = false
-pool.hudHeader.Filled = true
-pool.hudHeader.Color = Color3.fromRGB(20, 24, 36)
-pool.hudHeader.Transparency = 0.95
-pool.hudHeader.Size = Vector2.new(hudW, 26)
 
 pool.hudBorder = Drawing.new("Square")
 pool.hudBorder.Visible = false
 pool.hudBorder.Filled = false
-pool.hudBorder.Thickness = 1.2
-pool.hudBorder.Color = Color3.fromRGB(48, 56, 76)
-pool.hudBorder.Transparency = 0.95
+pool.hudBorder.Thickness = 1
+pool.hudBorder.Color = Color3.fromRGB(52, 60, 82)
+pool.hudBorder.Transparency = 0.9
 pool.hudBorder.Size = Vector2.new(hudW, hudH)
-
-pool.hudAccent = Drawing.new("Square")
-pool.hudAccent.Visible = false
-pool.hudAccent.Filled = true
-pool.hudAccent.Color = colors.main
-pool.hudAccent.Transparency = 1
-pool.hudAccent.Size = Vector2.new(3, hudH)
-
-pool.hudDivider = Drawing.new("Line")
-pool.hudDivider.Visible = false
-pool.hudDivider.Thickness = 1
-pool.hudDivider.Color = Color3.fromRGB(40, 46, 64)
-pool.hudDivider.Transparency = 0.9
 
 pool.hudDot = Drawing.new("Circle")
 pool.hudDot.Visible = false
@@ -146,37 +124,21 @@ pool.hudDot.NumSides = 16
 pool.hudDot.Transparency = 1
 pool.hudDot.Color = colors.pocket
 
-pool.hudTitle = Drawing.new("Text")
-pool.hudTitle.Visible = false
-pool.hudTitle.Size = 14
-pool.hudTitle.Center = false
-pool.hudTitle.Outline = true
-pool.hudTitle.Color = Color3.fromRGB(245, 248, 255)
-pool.hudTitle.Text = "8BALL HUB"
+pool.hudText = Drawing.new("Text")
+pool.hudText.Visible = false
+pool.hudText.Size = 13
+pool.hudText.Center = false
+pool.hudText.Outline = true
+pool.hudText.Color = Color3.fromRGB(240, 244, 255)
+pool.hudText.Text = "8BALL HUB"
 
-pool.hudBadge = Drawing.new("Text")
-pool.hudBadge.Visible = false
-pool.hudBadge.Size = 12
-pool.hudBadge.Center = false
-pool.hudBadge.Outline = true
-pool.hudBadge.Color = colors.main
-pool.hudBadge.Text = "IDLE"
-
-pool.hudRow1 = Drawing.new("Text")
-pool.hudRow1.Visible = false
-pool.hudRow1.Size = 13
-pool.hudRow1.Center = false
-pool.hudRow1.Outline = true
-pool.hudRow1.Color = Color3.fromRGB(220, 228, 242)
-pool.hudRow1.Text = "Waiting for your turn..."
-
-pool.hudRow2 = Drawing.new("Text")
-pool.hudRow2.Visible = false
-pool.hudRow2.Size = 12
-pool.hudRow2.Center = false
-pool.hudRow2.Outline = true
-pool.hudRow2.Color = Color3.fromRGB(145, 160, 185)
-pool.hudRow2.Text = "Drag HUD to reposition"
+pool.hudStatus = Drawing.new("Text")
+pool.hudStatus.Visible = false
+pool.hudStatus.Size = 12
+pool.hudStatus.Center = false
+pool.hudStatus.Outline = true
+pool.hudStatus.Color = colors.main
+pool.hudStatus.Text = "IDLE"
 
 _G.INF_LINE_CLEANUP = function()
     for i = 1, MAX_MAIN_SEGS do
@@ -197,35 +159,24 @@ _G.INF_LINE_CLEANUP = function()
     pcall(function() pool.pocketOut:Remove() end)
     pcall(function() pool.pocketRing:Remove() end)
     pcall(function() pool.hudBg:Remove() end)
-    pcall(function() pool.hudHeader:Remove() end)
     pcall(function() pool.hudBorder:Remove() end)
-    pcall(function() pool.hudAccent:Remove() end)
-    pcall(function() pool.hudDivider:Remove() end)
     pcall(function() pool.hudDot:Remove() end)
-    pcall(function() pool.hudTitle:Remove() end)
-    pcall(function() pool.hudBadge:Remove() end)
-    pcall(function() pool.hudRow1:Remove() end)
-    pcall(function() pool.hudRow2:Remove() end)
+    pcall(function() pool.hudText:Remove() end)
+    pcall(function() pool.hudStatus:Remove() end)
 end
 
 local function setHudVisible(vis)
     pool.hudBg.Visible = vis
-    pool.hudHeader.Visible = vis
     pool.hudBorder.Visible = vis
-    pool.hudAccent.Visible = vis
-    pool.hudDivider.Visible = vis
     pool.hudDot.Visible = vis
-    pool.hudTitle.Visible = vis
-    pool.hudBadge.Visible = vis
-    pool.hudRow1.Visible = vis
-    pool.hudRow2.Visible = vis
+    pool.hudText.Visible = vis
+    pool.hudStatus.Visible = vis
 end
 
-local function updateHudLayout(accentCol, dotCol, badgeText, row1Text, row2Text, row2Col)
+local function updateHudPill(dotCol, statusText, statusCol)
     if Mouse and isrbxactive() then
         local mx, my = Mouse.X, Mouse.Y
-        local lmb = iskeypressed(0x01)
-        if lmb then
+        if iskeypressed(0x01) then
             if not dragging then
                 if mx >= hudX and mx <= hudX + hudW and my >= hudY and my <= hudY + hudH then
                     dragging = true
@@ -244,29 +195,13 @@ local function updateHudLayout(accentCol, dotCol, badgeText, row1Text, row2Text,
     end
 
     pool.hudBg.Position = Vector2.new(hudX, hudY)
-    pool.hudHeader.Position = Vector2.new(hudX, hudY)
     pool.hudBorder.Position = Vector2.new(hudX, hudY)
-    pool.hudAccent.Position = Vector2.new(hudX, hudY)
-    pool.hudAccent.Color = accentCol
-
-    pool.hudDivider.From = Vector2.new(hudX + 3, hudY + 26)
-    pool.hudDivider.To = Vector2.new(hudX + hudW, hudY + 26)
-
-    pool.hudDot.Position = Vector2.new(hudX + 14, hudY + 13)
+    pool.hudDot.Position = Vector2.new(hudX + 13, hudY + 14)
     pool.hudDot.Color = dotCol
-
-    pool.hudTitle.Position = Vector2.new(hudX + 24, hudY + 6)
-    pool.hudBadge.Position = Vector2.new(hudX + hudW - 64, hudY + 7)
-    pool.hudBadge.Color = accentCol
-    pool.hudBadge.Text = badgeText
-
-    pool.hudRow1.Position = Vector2.new(hudX + 12, hudY + 33)
-    pool.hudRow1.Text = row1Text
-
-    pool.hudRow2.Position = Vector2.new(hudX + 12, hudY + 51)
-    pool.hudRow2.Color = row2Col or Color3.fromRGB(145, 160, 185)
-    pool.hudRow2.Text = row2Text
-
+    pool.hudText.Position = Vector2.new(hudX + 24, hudY + 7)
+    pool.hudStatus.Position = Vector2.new(hudX + 114, hudY + 8)
+    pool.hudStatus.Color = statusCol
+    pool.hudStatus.Text = statusText
     setHudVisible(true)
 end
 
@@ -367,8 +302,8 @@ UI.AddTab("8ball hub", function(tab)
         colors.pocket = safeColor(c, colors.pocket)
     end)
 
-    local leftHud = tab:Section("Visuals & HUD", "Left")
-    leftHud:Toggle("inf_hud", "Draggable Mini HUD", true)
+    local leftHud = tab:Section("Visuals", "Left")
+    leftHud:Toggle("inf_hud", "Minimal Pill HUD", false)
     leftHud:Toggle("inf_outline", "Dark Outline (Sharpness)", true)
     leftHud:Toggle("inf_main_col_toggle", "Main Line Color", true)
     leftHud:ColorPicker("inf_main_color", 1.0, 0.92, 0.0, 1.0, function(c)
@@ -548,14 +483,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     if not tbl then
         hideAllDrawings()
         if showHud then
-            updateHudLayout(
-                colors.main,
-                Color3.fromRGB(255, 190, 60),
-                "IDLE",
-                "Waiting for your turn...",
-                "Drag HUD to reposition",
-                Color3.fromRGB(145, 160, 185)
-            )
+            updateHudPill(Color3.fromRGB(255, 190, 60), "STANDBY", Color3.fromRGB(160, 175, 200))
         else
             setHudVisible(false)
         end
@@ -721,31 +649,16 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     end
 
     if showHud then
-        local accentCol = pocketed and pocketColor or mainColor
-        local badge = string.upper(tbl.Name:gsub("_", " "))
-        local row1, row2, row2Col
-        if hitBallInfo then
-            row1 = "Target: " .. hitBallInfo.name
-            if pocketed then
-                row2 = "Status: POCKET READY"
-                row2Col = pocketColor
-            else
-                row2 = "Bounces: " .. tostring(maxBounces) .. "x  |  Drag to move"
-                row2Col = Color3.fromRGB(145, 160, 185)
-            end
-        elseif pocketed then
-            row1 = "Target: Direct Pocket"
-            row2 = "Status: POCKET READY"
-            row2Col = pocketColor
+        if pocketed then
+            updateHudPill(pocketColor, "POCKET", pocketColor)
+        elseif hitBallInfo then
+            updateHudPill(mainColor, string.upper(hitBallInfo.name), mainColor)
         else
-            row1 = "Target: Rail Bounce"
-            row2 = "Bounces: " .. tostring(maxBounces) .. "x  |  Drag to move"
-            row2Col = Color3.fromRGB(145, 160, 185)
+            updateHudPill(mainColor, "AIMING", Color3.fromRGB(200, 210, 230))
         end
-        updateHudLayout(accentCol, colors.pocket, badge, row1, row2, row2Col)
     else
         setHudVisible(false)
     end
 end)
 
-print("[8ball hub] Loaded successfully.")
+print("[8ball hub] Loaded.")
