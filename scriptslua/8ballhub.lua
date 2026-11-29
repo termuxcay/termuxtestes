@@ -9,10 +9,13 @@ end
 pcall(function() UI.RemoveTab("Linha Infinita") end)
 pcall(function() UI.RemoveTab("8ball hub") end)
 
+local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer and LocalPlayer:GetMouse()
 local CFG_FILE = "8ball_hub_cfg.json"
 
 local DEFAULT_HALF_L = 8.0
@@ -43,13 +46,20 @@ local MAX_MAIN_SEGS = 16
 local MAX_OBJ_SEGS = 8
 local MAX_DEFLECT_SEGS = 4
 
+local hudX, hudY = 24, 24
+local hudW, hudH = 248, 74
+local dragging = false
+local dragOffX, dragOffY = 0, 0
+
 local pool = {
     mainOut = {}, main = {},
     objOut = {}, obj = {},
     deflectOut = {}, deflect = {},
     ghostOut = nil, ghostCircle = nil, ghostInner = nil,
     pocketOut = nil, pocketRing = nil,
-    hudBg = nil, hudAccent = nil, hudTitle = nil, hudInfo = nil,
+    hudBg = nil, hudHeader = nil, hudBorder = nil, hudAccent = nil,
+    hudDivider = nil, hudDot = nil, hudTitle = nil, hudBadge = nil,
+    hudRow1 = nil, hudRow2 = nil,
 }
 
 local function makeLine(thickness, color)
@@ -96,36 +106,77 @@ pool.pocketRing = makeCircle(15, false, 2.8, colors.pocket)
 pool.hudBg = Drawing.new("Square")
 pool.hudBg.Visible = false
 pool.hudBg.Filled = true
-pool.hudBg.Color = Color3.fromRGB(14, 16, 24)
-pool.hudBg.Transparency = 0.88
-pool.hudBg.Position = Vector2.new(24, 24)
-pool.hudBg.Size = Vector2.new(260, 48)
+pool.hudBg.Color = Color3.fromRGB(13, 15, 22)
+pool.hudBg.Transparency = 0.90
+pool.hudBg.Size = Vector2.new(hudW, hudH)
+
+pool.hudHeader = Drawing.new("Square")
+pool.hudHeader.Visible = false
+pool.hudHeader.Filled = true
+pool.hudHeader.Color = Color3.fromRGB(20, 24, 36)
+pool.hudHeader.Transparency = 0.95
+pool.hudHeader.Size = Vector2.new(hudW, 26)
+
+pool.hudBorder = Drawing.new("Square")
+pool.hudBorder.Visible = false
+pool.hudBorder.Filled = false
+pool.hudBorder.Thickness = 1.2
+pool.hudBorder.Color = Color3.fromRGB(48, 56, 76)
+pool.hudBorder.Transparency = 0.95
+pool.hudBorder.Size = Vector2.new(hudW, hudH)
 
 pool.hudAccent = Drawing.new("Square")
 pool.hudAccent.Visible = false
 pool.hudAccent.Filled = true
 pool.hudAccent.Color = colors.main
 pool.hudAccent.Transparency = 1
-pool.hudAccent.Position = Vector2.new(24, 24)
-pool.hudAccent.Size = Vector2.new(4, 48)
+pool.hudAccent.Size = Vector2.new(3, hudH)
+
+pool.hudDivider = Drawing.new("Line")
+pool.hudDivider.Visible = false
+pool.hudDivider.Thickness = 1
+pool.hudDivider.Color = Color3.fromRGB(40, 46, 64)
+pool.hudDivider.Transparency = 0.9
+
+pool.hudDot = Drawing.new("Circle")
+pool.hudDot.Visible = false
+pool.hudDot.Filled = true
+pool.hudDot.Radius = 3.5
+pool.hudDot.NumSides = 16
+pool.hudDot.Transparency = 1
+pool.hudDot.Color = colors.pocket
 
 pool.hudTitle = Drawing.new("Text")
 pool.hudTitle.Visible = false
-pool.hudTitle.Size = 15
+pool.hudTitle.Size = 14
 pool.hudTitle.Center = false
 pool.hudTitle.Outline = true
 pool.hudTitle.Color = Color3.fromRGB(245, 248, 255)
-pool.hudTitle.Position = Vector2.new(36, 29)
-pool.hudTitle.Text = "8BALL HUB  |  ATIVO"
+pool.hudTitle.Text = "8BALL HUB"
 
-pool.hudInfo = Drawing.new("Text")
-pool.hudInfo.Visible = false
-pool.hudInfo.Size = 13
-pool.hudInfo.Center = false
-pool.hudInfo.Outline = true
-pool.hudInfo.Color = Color3.fromRGB(185, 200, 225)
-pool.hudInfo.Position = Vector2.new(36, 48)
-pool.hudInfo.Text = "Aguardando tacada..."
+pool.hudBadge = Drawing.new("Text")
+pool.hudBadge.Visible = false
+pool.hudBadge.Size = 12
+pool.hudBadge.Center = false
+pool.hudBadge.Outline = true
+pool.hudBadge.Color = colors.main
+pool.hudBadge.Text = "IDLE"
+
+pool.hudRow1 = Drawing.new("Text")
+pool.hudRow1.Visible = false
+pool.hudRow1.Size = 13
+pool.hudRow1.Center = false
+pool.hudRow1.Outline = true
+pool.hudRow1.Color = Color3.fromRGB(220, 228, 242)
+pool.hudRow1.Text = "Waiting for your turn..."
+
+pool.hudRow2 = Drawing.new("Text")
+pool.hudRow2.Visible = false
+pool.hudRow2.Size = 12
+pool.hudRow2.Center = false
+pool.hudRow2.Outline = true
+pool.hudRow2.Color = Color3.fromRGB(145, 160, 185)
+pool.hudRow2.Text = "Drag HUD to reposition"
 
 _G.INF_LINE_CLEANUP = function()
     for i = 1, MAX_MAIN_SEGS do
@@ -146,9 +197,77 @@ _G.INF_LINE_CLEANUP = function()
     pcall(function() pool.pocketOut:Remove() end)
     pcall(function() pool.pocketRing:Remove() end)
     pcall(function() pool.hudBg:Remove() end)
+    pcall(function() pool.hudHeader:Remove() end)
+    pcall(function() pool.hudBorder:Remove() end)
     pcall(function() pool.hudAccent:Remove() end)
+    pcall(function() pool.hudDivider:Remove() end)
+    pcall(function() pool.hudDot:Remove() end)
     pcall(function() pool.hudTitle:Remove() end)
-    pcall(function() pool.hudInfo:Remove() end)
+    pcall(function() pool.hudBadge:Remove() end)
+    pcall(function() pool.hudRow1:Remove() end)
+    pcall(function() pool.hudRow2:Remove() end)
+end
+
+local function setHudVisible(vis)
+    pool.hudBg.Visible = vis
+    pool.hudHeader.Visible = vis
+    pool.hudBorder.Visible = vis
+    pool.hudAccent.Visible = vis
+    pool.hudDivider.Visible = vis
+    pool.hudDot.Visible = vis
+    pool.hudTitle.Visible = vis
+    pool.hudBadge.Visible = vis
+    pool.hudRow1.Visible = vis
+    pool.hudRow2.Visible = vis
+end
+
+local function updateHudLayout(accentCol, dotCol, badgeText, row1Text, row2Text, row2Col)
+    if Mouse and isrbxactive() then
+        local mx, my = Mouse.X, Mouse.Y
+        local lmb = iskeypressed(0x01)
+        if lmb then
+            if not dragging then
+                if mx >= hudX and mx <= hudX + hudW and my >= hudY and my <= hudY + hudH then
+                    dragging = true
+                    dragOffX = mx - hudX
+                    dragOffY = my - hudY
+                end
+            else
+                hudX = math.max(0, mx - dragOffX)
+                hudY = math.max(0, my - dragOffY)
+            end
+        else
+            dragging = false
+        end
+    else
+        dragging = false
+    end
+
+    pool.hudBg.Position = Vector2.new(hudX, hudY)
+    pool.hudHeader.Position = Vector2.new(hudX, hudY)
+    pool.hudBorder.Position = Vector2.new(hudX, hudY)
+    pool.hudAccent.Position = Vector2.new(hudX, hudY)
+    pool.hudAccent.Color = accentCol
+
+    pool.hudDivider.From = Vector2.new(hudX + 3, hudY + 26)
+    pool.hudDivider.To = Vector2.new(hudX + hudW, hudY + 26)
+
+    pool.hudDot.Position = Vector2.new(hudX + 14, hudY + 13)
+    pool.hudDot.Color = dotCol
+
+    pool.hudTitle.Position = Vector2.new(hudX + 24, hudY + 6)
+    pool.hudBadge.Position = Vector2.new(hudX + hudW - 64, hudY + 7)
+    pool.hudBadge.Color = accentCol
+    pool.hudBadge.Text = badgeText
+
+    pool.hudRow1.Position = Vector2.new(hudX + 12, hudY + 33)
+    pool.hudRow1.Text = row1Text
+
+    pool.hudRow2.Position = Vector2.new(hudX + 12, hudY + 51)
+    pool.hudRow2.Color = row2Col or Color3.fromRGB(145, 160, 185)
+    pool.hudRow2.Text = row2Text
+
+    setHudVisible(true)
 end
 
 local function hideAllDrawings()
@@ -178,7 +297,7 @@ local CONFIG_IDS = {
 }
 
 local function SaveConfig()
-    local cfg = { widgets = {}, colors = {} }
+    local cfg = { widgets = {}, colors = {}, hud = { x = hudX, y = hudY } }
     for _, id in ipairs(CONFIG_IDS) do
         cfg.widgets[id] = UI.GetValue(id)
     end
@@ -186,7 +305,7 @@ local function SaveConfig()
         cfg.colors[k] = { r = c.R, g = c.G, b = c.B }
     end
     writefile(CFG_FILE, HttpService:JSONEncode(cfg))
-    print("[8ball hub] Configuracao salva.")
+    print("[8ball hub] Configuration saved.")
 end
 
 local function LoadConfig()
@@ -209,61 +328,65 @@ local function LoadConfig()
                 end
             end
         end
-        print("[8ball hub] Configuracao carregada.")
+        if type(data.hud) == "table" and data.hud.x and data.hud.y then
+            hudX = data.hud.x
+            hudY = data.hud.y
+        end
+        print("[8ball hub] Configuration loaded.")
     end
 end
 
 local kbMain = nil
 
 UI.AddTab("8ball hub", function(tab)
-    local left = tab:Section("Linha Infinita", "Left")
-    left:Toggle("inf_enabled", "Ativar Linha Infinita", true)
+    local left = tab:Section("Guideline", "Left")
+    left:Toggle("inf_enabled", "Enable Infinite Line", true)
     kbMain = left:Keybind("inf_key", 0x56, "toggle")
     if kbMain and kbMain.AddToHotkey then
         kbMain:AddToHotkey("8ball hub", "inf_enabled")
     end
-    left:Tip("Tecla V ativa ou desativa a linha infinita.")
+    left:Tip("Press V to toggle the infinite guideline.")
 
-    left:Toggle("inf_ghost", "Bola Fantasma (Impacto)", true)
+    left:Toggle("inf_ghost", "Ghost Ball (Impact)", true)
     left:ColorPicker("inf_ghost_color", 1.0, 1.0, 1.0, 1.0, function(c)
         colors.ghost = safeColor(c, colors.ghost)
     end)
 
-    left:Toggle("inf_obj_line", "Direcao da Bola Alvo", true)
+    left:Toggle("inf_obj_line", "Object Ball Trajectory", true)
     left:ColorPicker("inf_obj_color", 1.0, 0.25, 0.2, 1.0, function(c)
         colors.obj = safeColor(c, colors.obj)
     end)
 
-    left:Toggle("inf_cue_deflect", "Desvio da Bola Branca", true)
+    left:Toggle("inf_cue_deflect", "Cue Ball Deflection", true)
     left:ColorPicker("inf_deflect_color", 0.82, 0.35, 1.0, 1.0, function(c)
         colors.deflect = safeColor(c, colors.deflect)
     end)
 
-    left:Toggle("inf_pocket_check", "Destaque de Cacapa", true)
+    left:Toggle("inf_pocket_check", "Pocket Highlight", true)
     left:ColorPicker("inf_pocket_color", 0.0, 1.0, 0.43, 1.0, function(c)
         colors.pocket = safeColor(c, colors.pocket)
     end)
 
-    local leftHud = tab:Section("Visual & HUD", "Left")
-    leftHud:Toggle("inf_hud", "Mini HUD na Tela", true)
-    leftHud:Toggle("inf_outline", "Contorno Escuro (Nitidez)", true)
-    leftHud:Toggle("inf_main_col_toggle", "Cor da Linha Principal", true)
+    local leftHud = tab:Section("Visuals & HUD", "Left")
+    leftHud:Toggle("inf_hud", "Draggable Mini HUD", true)
+    leftHud:Toggle("inf_outline", "Dark Outline (Sharpness)", true)
+    leftHud:Toggle("inf_main_col_toggle", "Main Line Color", true)
     leftHud:ColorPicker("inf_main_color", 1.0, 0.92, 0.0, 1.0, function(c)
         colors.main = safeColor(c, colors.main)
     end)
 
-    local right = tab:Section("Fisica & Precisao", "Right")
-    right:SliderInt("inf_bounces", "Rebotes da Branca", 0, 5, 2)
-    right:SliderInt("inf_obj_bounces", "Rebotes da Bola Alvo", 0, 3, 1)
-    right:SliderFloat("inf_thickness", "Espessura da Linha", 1.5, 6.0, 2.8, "%.1f")
-    right:SliderFloat("inf_opacity", "Opacidade", 0.3, 1.0, 1.0, "%.2f")
-    right:Combo("inf_style", "Estilo da Linha", { "Continua", "Segmentada" }, 0)
+    local right = tab:Section("Physics & Precision", "Right")
+    right:SliderInt("inf_bounces", "Cue Ball Bounces", 0, 5, 2)
+    right:SliderInt("inf_obj_bounces", "Object Ball Bounces", 0, 3, 1)
+    right:SliderFloat("inf_thickness", "Line Thickness", 1.5, 6.0, 2.8, "%.1f")
+    right:SliderFloat("inf_opacity", "Opacity", 0.3, 1.0, 1.0, "%.2f")
+    right:Combo("inf_style", "Line Style", { "Solid", "Dashed" }, 0)
 
-    local rightCfg = tab:Section("Perfis", "Right")
-    rightCfg:Button("Salvar Configuracao", function() SaveConfig() end)
-    rightCfg:Button("Carregar Configuracao", function() LoadConfig() end)
+    local rightCfg = tab:Section("Profiles", "Right")
+    rightCfg:Button("Save Config", function() SaveConfig() end)
+    rightCfg:Button("Load Config", function() LoadConfig() end)
     rightCfg:Spacing()
-    rightCfg:Text("8ball hub | Deteccao automatica de mesa.")
+    rightCfg:Text("8ball hub | Auto-detects table & cue.")
 end)
 
 local function circleTOI(ox, oz, dx, dz, cx, cz, radiusSum, maxT)
@@ -417,10 +540,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local showHud = UI.GetValue("inf_hud")
     if not enabled then
         hideAllDrawings()
-        pool.hudBg.Visible = false
-        pool.hudAccent.Visible = false
-        pool.hudTitle.Visible = false
-        pool.hudInfo.Visible = false
+        setHudVisible(false)
         return
     end
 
@@ -428,18 +548,16 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     if not tbl then
         hideAllDrawings()
         if showHud then
-            pool.hudBg.Visible = true
-            pool.hudAccent.Visible = true
-            pool.hudTitle.Visible = true
-            pool.hudInfo.Visible = true
-            pool.hudAccent.Color = colors.main
-            pool.hudTitle.Text = "8BALL HUB  |  ATIVO"
-            pool.hudInfo.Text = "Aguardando sua vez na mesa..."
+            updateHudLayout(
+                colors.main,
+                Color3.fromRGB(255, 190, 60),
+                "IDLE",
+                "Waiting for your turn...",
+                "Drag HUD to reposition",
+                Color3.fromRGB(145, 160, 185)
+            )
         else
-            pool.hudBg.Visible = false
-            pool.hudAccent.Visible = false
-            pool.hudTitle.Visible = false
-            pool.hudInfo.Visible = false
+            setHudVisible(false)
         end
         return
     end
@@ -603,21 +721,31 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     end
 
     if showHud then
-        pool.hudBg.Visible = true; pool.hudAccent.Visible = true
-        pool.hudTitle.Visible = true; pool.hudInfo.Visible = true
-        pool.hudAccent.Color = pocketed and pocketColor or mainColor
-        pool.hudTitle.Text = "8BALL HUB  |  " .. tbl.Name
+        local accentCol = pocketed and pocketColor or mainColor
+        local badge = string.upper(tbl.Name:gsub("_", " "))
+        local row1, row2, row2Col
         if hitBallInfo then
-            pool.hudInfo.Text = "Alvo: " .. hitBallInfo.name .. (pocketed and " [CACAPA!]" or "")
+            row1 = "Target: " .. hitBallInfo.name
+            if pocketed then
+                row2 = "Status: POCKET READY"
+                row2Col = pocketColor
+            else
+                row2 = "Bounces: " .. tostring(maxBounces) .. "x  |  Drag to move"
+                row2Col = Color3.fromRGB(145, 160, 185)
+            end
         elseif pocketed then
-            pool.hudInfo.Text = "Rota direta para cacapa"
+            row1 = "Target: Direct Pocket"
+            row2 = "Status: POCKET READY"
+            row2Col = pocketColor
         else
-            pool.hudInfo.Text = "Tabela / Rebote (" .. tostring(maxBounces) .. "x)"
+            row1 = "Target: Rail Bounce"
+            row2 = "Bounces: " .. tostring(maxBounces) .. "x  |  Drag to move"
+            row2Col = Color3.fromRGB(145, 160, 185)
         end
+        updateHudLayout(accentCol, colors.pocket, badge, row1, row2, row2Col)
     else
-        pool.hudBg.Visible = false; pool.hudAccent.Visible = false
-        pool.hudTitle.Visible = false; pool.hudInfo.Visible = false
+        setHudVisible(false)
     end
 end)
 
-print("[8ball hub] Carregado com sucesso!")
+print("[8ball hub] Loaded successfully.")
