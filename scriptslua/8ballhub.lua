@@ -31,6 +31,7 @@ local colors = {
     obj     = Color3.fromRGB(255, 65, 50),
     deflect = Color3.fromRGB(210, 90, 255),
     pocket  = Color3.fromRGB(0, 255, 110),
+    invalid = Color3.fromRGB(255, 45, 60),
 }
 
 local OUTLINE_COLOR = Color3.fromRGB(10, 12, 18)
@@ -57,6 +58,7 @@ local pool = {
     deflectOut = {}, deflect = {},
     ghostOut = nil, ghostCircle = nil, ghostInner = nil,
     pocketOut = nil, pocketRing = nil,
+    invalidRing = nil, invalidX1 = nil, invalidX2 = nil, invalidText = nil,
     hudBg = nil, hudBorder = nil, hudDot = nil, hudText = nil, hudStatus = nil,
 }
 
@@ -100,6 +102,17 @@ pool.ghostInner = makeCircle(3.5, true, 1, colors.ghost)
 
 pool.pocketOut = makeCircle(15, false, 5.0, OUTLINE_COLOR)
 pool.pocketRing = makeCircle(15, false, 2.8, colors.pocket)
+
+pool.invalidRing = makeCircle(13, false, 2.8, colors.invalid)
+pool.invalidX1 = makeLine(2.8, colors.invalid)
+pool.invalidX2 = makeLine(2.8, colors.invalid)
+pool.invalidText = Drawing.new("Text")
+pool.invalidText.Visible = false
+pool.invalidText.Size = 13
+pool.invalidText.Center = true
+pool.invalidText.Outline = true
+pool.invalidText.Color = colors.invalid
+pool.invalidText.Text = "WRONG BALL"
 
 pool.hudBg = Drawing.new("Square")
 pool.hudBg.Visible = false
@@ -158,6 +171,10 @@ _G.INF_LINE_CLEANUP = function()
     pcall(function() pool.ghostInner:Remove() end)
     pcall(function() pool.pocketOut:Remove() end)
     pcall(function() pool.pocketRing:Remove() end)
+    pcall(function() pool.invalidRing:Remove() end)
+    pcall(function() pool.invalidX1:Remove() end)
+    pcall(function() pool.invalidX2:Remove() end)
+    pcall(function() pool.invalidText:Remove() end)
     pcall(function() pool.hudBg:Remove() end)
     pcall(function() pool.hudBorder:Remove() end)
     pcall(function() pool.hudDot:Remove() end)
@@ -223,12 +240,16 @@ local function hideAllDrawings()
     pool.ghostInner.Visible = false
     pool.pocketOut.Visible = false
     pool.pocketRing.Visible = false
+    pool.invalidRing.Visible = false
+    pool.invalidX1.Visible = false
+    pool.invalidX2.Visible = false
+    pool.invalidText.Visible = false
 end
 
 local CONFIG_IDS = {
     "inf_enabled", "inf_ghost", "inf_obj_line", "inf_cue_deflect",
-    "inf_pocket_check", "inf_hud", "inf_outline", "inf_bounces",
-    "inf_obj_bounces", "inf_thickness", "inf_opacity", "inf_style"
+    "inf_pocket_check", "inf_block_invalid", "inf_hud", "inf_outline",
+    "inf_bounces", "inf_obj_bounces", "inf_thickness", "inf_opacity", "inf_style"
 }
 
 local function SaveConfig()
@@ -281,6 +302,9 @@ UI.AddTab("8ball hub", function(tab)
         kbMain:AddToHotkey("8ball hub", "inf_enabled")
     end
     left:Tip("Press V to toggle the infinite guideline.")
+
+    left:Toggle("inf_block_invalid", "Hide On Wrong Ball", true)
+    left:Tip("Hides trajectory and marks opponent balls in red.")
 
     left:Toggle("inf_ghost", "Ghost Ball (Impact)", true)
     left:ColorPicker("inf_ghost_color", 1.0, 1.0, 1.0, 1.0, function(c)
@@ -400,6 +424,17 @@ local function raycastTable(ox, oz, dx, dz, balls, ignoreName, ballR, halfL, hal
     return hitType, hx, hz, nx, nz, hitBall
 end
 
+local function isShotInvalid()
+    local cv = Workspace:FindFirstChild("ClientVisuals")
+    local gl = cv and cv:FindFirstChild("Guideline")
+    if not gl then return false end
+    local invA = gl:FindFirstChild("InvalidA")
+    if invA and invA:IsA("BasePart") and invA.Transparency < 0.99 then
+        return true
+    end
+    return false
+end
+
 local function findActiveTableAndBalls()
     local cv = Workspace:FindFirstChild("ClientVisuals")
     local tables = Workspace:FindFirstChild("Tables")
@@ -493,6 +528,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local thickness = UI.GetValue("inf_thickness") or 2.8
     local opacity = UI.GetValue("inf_opacity") or 1.0
     local useOutline = UI.GetValue("inf_outline")
+    local blockInvalid = UI.GetValue("inf_block_invalid")
     local mainColor = colors.main
     local ghostColor = colors.ghost
     local objColor = colors.obj
@@ -543,6 +579,8 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
 
     hideAllDrawings()
 
+    local invalidShot = blockInvalid and isShotInvalid()
+
     local mainIdx = 0
     local cx, cz = cbLocal.X, cbLocal.Z
     local curDx, curDz = dx, dz
@@ -551,13 +589,15 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
 
     for bounce = 0, maxBounces do
         local hitType, hx, hz, nx, nz, hBall = raycastTable(cx, cz, curDx, curDz, balls, "CueBall", ballR, halfL, halfW)
-        mainIdx = mainIdx + 1
-        if mainIdx <= MAX_MAIN_SEGS then
-            local segColor = mainColor
-            if styleIdx == 1 and (bounce % 2 == 1) then
-                segColor = Color3.new(mainColor.R * 0.75, mainColor.G * 0.75, mainColor.B * 0.75)
+        if not invalidShot then
+            mainIdx = mainIdx + 1
+            if mainIdx <= MAX_MAIN_SEGS then
+                local segColor = mainColor
+                if styleIdx == 1 and (bounce % 2 == 1) then
+                    segColor = Color3.new(mainColor.R * 0.75, mainColor.G * 0.75, mainColor.B * 0.75)
+                end
+                drawWorldSegment(pool.mainOut[mainIdx], pool.main[mainIdx], toWorldY(cx, cz), toWorldY(hx, hz), segColor, thickness, opacity, useOutline)
             end
-            drawWorldSegment(pool.mainOut[mainIdx], pool.main[mainIdx], toWorldY(cx, cz), toWorldY(hx, hz), segColor, thickness, opacity, useOutline)
         end
         if hitType == "ball" and hBall then
             hitBallInfo = hBall; hitGhostX, hitGhostZ = hx, hz; break
@@ -570,6 +610,39 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
         else
             break
         end
+    end
+
+    if invalidShot then
+        local markPos = hitBallInfo and hitBallInfo.part.Position or (hitGhostX and toWorldY(hitGhostX, hitGhostZ) or nil)
+        if markPos then
+            local bs, bv = WorldToScreen(markPos)
+            local edgeS, edgeV = WorldToScreen(markPos + Vector3.new(ballR, 0, 0))
+            if bv then
+                local dxS = edgeS.X - bs.X
+                local dyS = edgeS.Y - bs.Y
+                local r = edgeV and math.clamp(math.sqrt(dxS * dxS + dyS * dyS), 8, 28) or 13
+                pool.invalidRing.Position = bs
+                pool.invalidRing.Radius = r
+                pool.invalidRing.Visible = true
+
+                local xOff = r * 0.65
+                pool.invalidX1.From = Vector2.new(bs.X - xOff, bs.Y - xOff)
+                pool.invalidX1.To = Vector2.new(bs.X + xOff, bs.Y + xOff)
+                pool.invalidX1.Visible = true
+                pool.invalidX2.From = Vector2.new(bs.X - xOff, bs.Y + xOff)
+                pool.invalidX2.To = Vector2.new(bs.X + xOff, bs.Y - xOff)
+                pool.invalidX2.Visible = true
+
+                pool.invalidText.Position = Vector2.new(bs.X, bs.Y - r - 18)
+                pool.invalidText.Visible = true
+            end
+        end
+        if showHud then
+            updateHudPill(colors.invalid, "WRONG BALL", colors.invalid)
+        else
+            setHudVisible(false)
+        end
+        return
     end
 
     if hitBallInfo and hitGhostX then
