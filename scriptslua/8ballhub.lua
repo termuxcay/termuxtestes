@@ -20,10 +20,34 @@ local CFG_FILE = "8ball_hub_cfg.json"
 
 local DEFAULT_HALF_L = 8.0
 local DEFAULT_HALF_W = 4.0
-local DEFAULT_BALL_R = 0.1944
-local CORNER_POCKET_R = 0.42
-local SIDE_POCKET_R = 0.44
+local PHYS_BALL_R = 0.18
+local CORNER_POCKET_R = 0.34
+local SIDE_POCKET_R = 0.37
 local MAX_RAY_DIST = 40.0
+
+local POWER_ANCHORS = {
+    { 0.04, 15 },
+    { 0.10, 27 },
+    { 0.30, 60 },
+    { 0.50, 100 },
+    { 0.75, 180 },
+    { 1.00, 440 },
+}
+
+local function speedToPowerPct(speed)
+    if speed <= POWER_ANCHORS[1][2] then
+        return math.floor(POWER_ANCHORS[1][1] * 100 + 0.5)
+    end
+    for i = 2, #POWER_ANCHORS do
+        local a0, a1 = POWER_ANCHORS[i - 1], POWER_ANCHORS[i]
+        if speed <= a1[2] then
+            local ratio = math.log(speed / a0[2]) / math.log(a1[2] / a0[2])
+            local p = a0[1] + ratio * (a1[1] - a0[1])
+            return math.clamp(math.floor(p * 100 + 0.5), 4, 100)
+        end
+    end
+    return 100
+end
 
 local colors = {
     main    = Color3.fromRGB(255, 235, 0),
@@ -32,6 +56,7 @@ local colors = {
     deflect = Color3.fromRGB(210, 90, 255),
     pocket  = Color3.fromRGB(0, 255, 110),
     invalid = Color3.fromRGB(255, 45, 60),
+    assist  = Color3.fromRGB(0, 225, 255),
 }
 
 local OUTLINE_COLOR = Color3.fromRGB(10, 12, 18)
@@ -57,7 +82,9 @@ local pool = {
     objOut = {}, obj = {},
     deflectOut = {}, deflect = {},
     ghostOut = nil, ghostCircle = nil, ghostInner = nil,
-    pocketOut = nil, pocketRing = nil,
+    pocketOut = nil, pocketRing = nil, pocketDot = nil, pocketText = nil,
+    assistLineOut = nil, assistLine = nil, assistCueOut = nil, assistCue = nil,
+    assistGhost = nil, assistPocket = nil,
     invalidRing = nil, invalidX1 = nil, invalidX2 = nil, invalidText = nil,
     powerText = nil,
     hudBg = nil, hudBorder = nil, hudDot = nil, hudText = nil, hudStatus = nil,
@@ -101,8 +128,23 @@ pool.ghostOut = makeCircle(11, false, 4.5, OUTLINE_COLOR)
 pool.ghostCircle = makeCircle(11, false, 2.2, colors.ghost)
 pool.ghostInner = makeCircle(3.5, true, 1, colors.ghost)
 
-pool.pocketOut = makeCircle(15, false, 5.0, OUTLINE_COLOR)
-pool.pocketRing = makeCircle(15, false, 2.8, colors.pocket)
+pool.pocketOut = makeCircle(16, false, 5.2, OUTLINE_COLOR)
+pool.pocketRing = makeCircle(16, false, 3.0, colors.pocket)
+pool.pocketDot = makeCircle(4, true, 1, colors.pocket)
+pool.pocketText = Drawing.new("Text")
+pool.pocketText.Visible = false
+pool.pocketText.Size = 13
+pool.pocketText.Center = true
+pool.pocketText.Outline = true
+pool.pocketText.Color = colors.pocket
+pool.pocketText.Text = "100%"
+
+pool.assistLineOut = makeLine(4.2, OUTLINE_COLOR)
+pool.assistLine = makeLine(2.0, colors.assist)
+pool.assistCueOut = makeLine(4.2, OUTLINE_COLOR)
+pool.assistCue = makeLine(2.0, colors.assist)
+pool.assistGhost = makeCircle(10, false, 2.0, colors.assist)
+pool.assistPocket = makeCircle(13, false, 2.2, colors.assist)
 
 pool.invalidRing = makeCircle(13, false, 2.8, colors.invalid)
 pool.invalidX1 = makeLine(2.8, colors.invalid)
@@ -117,7 +159,7 @@ pool.invalidText.Text = "WRONG BALL"
 
 pool.powerText = Drawing.new("Text")
 pool.powerText.Visible = false
-pool.powerText.Size = 13
+pool.powerText.Size = 14
 pool.powerText.Center = true
 pool.powerText.Outline = true
 pool.powerText.Color = Color3.fromRGB(0, 255, 160)
@@ -180,6 +222,14 @@ _G.INF_LINE_CLEANUP = function()
     pcall(function() pool.ghostInner:Remove() end)
     pcall(function() pool.pocketOut:Remove() end)
     pcall(function() pool.pocketRing:Remove() end)
+    pcall(function() pool.pocketDot:Remove() end)
+    pcall(function() pool.pocketText:Remove() end)
+    pcall(function() pool.assistLineOut:Remove() end)
+    pcall(function() pool.assistLine:Remove() end)
+    pcall(function() pool.assistCueOut:Remove() end)
+    pcall(function() pool.assistCue:Remove() end)
+    pcall(function() pool.assistGhost:Remove() end)
+    pcall(function() pool.assistPocket:Remove() end)
     pcall(function() pool.invalidRing:Remove() end)
     pcall(function() pool.invalidX1:Remove() end)
     pcall(function() pool.invalidX2:Remove() end)
@@ -250,6 +300,14 @@ local function hideAllDrawings()
     pool.ghostInner.Visible = false
     pool.pocketOut.Visible = false
     pool.pocketRing.Visible = false
+    pool.pocketDot.Visible = false
+    pool.pocketText.Visible = false
+    pool.assistLineOut.Visible = false
+    pool.assistLine.Visible = false
+    pool.assistCueOut.Visible = false
+    pool.assistCue.Visible = false
+    pool.assistGhost.Visible = false
+    pool.assistPocket.Visible = false
     pool.invalidRing.Visible = false
     pool.invalidX1.Visible = false
     pool.invalidX2.Visible = false
@@ -259,9 +317,9 @@ end
 
 local CONFIG_IDS = {
     "inf_enabled", "inf_ghost", "inf_obj_line", "inf_cue_deflect",
-    "inf_pocket_check", "inf_block_invalid", "inf_power_hint", "inf_hud",
-    "inf_outline", "inf_bounces", "inf_obj_bounces", "inf_thickness",
-    "inf_opacity", "inf_style"
+    "inf_pocket_check", "inf_block_invalid", "inf_power_hint",
+    "inf_pocket_finder", "inf_hud", "inf_outline",
+    "inf_bounces", "inf_obj_bounces", "inf_thickness", "inf_opacity", "inf_style"
 }
 
 local function SaveConfig()
@@ -319,7 +377,10 @@ UI.AddTab("8ball hub", function(tab)
     left:Tip("Hides trajectory and marks opponent balls in red.")
 
     left:Toggle("inf_power_hint", "Recommended Power %", true)
-    left:Tip("Shows ideal shot power and warns of scratch risk.")
+    left:Tip("Shows exact power % and warns of scratch risk.")
+
+    left:Toggle("inf_pocket_finder", "Auto Pocket Guide", true)
+    left:Tip("Shows clearest pocket & ghost spot when blocked.")
 
     left:Toggle("inf_ghost", "Ghost Ball (Impact)", true)
     left:ColorPicker("inf_ghost_color", 1.0, 1.0, 1.0, 1.0, function(c)
@@ -336,7 +397,7 @@ UI.AddTab("8ball hub", function(tab)
         colors.deflect = safeColor(c, colors.deflect)
     end)
 
-    left:Toggle("inf_pocket_check", "Pocket Highlight", true)
+    left:Toggle("inf_pocket_check", "Pocket Lock (100%)", true)
     left:ColorPicker("inf_pocket_color", 0.0, 1.0, 0.43, 1.0, function(c)
         colors.pocket = safeColor(c, colors.pocket)
     end)
@@ -351,7 +412,7 @@ UI.AddTab("8ball hub", function(tab)
 
     local right = tab:Section("Physics & Precision", "Right")
     right:SliderInt("inf_bounces", "Cue Ball Bounces", 0, 5, 2)
-    right:SliderInt("inf_obj_bounces", "Object Ball Bounces", 0, 3, 1)
+    right:SliderInt("inf_obj_bounces", "Object Ball Bounces", 0, 3, 2)
     right:SliderFloat("inf_thickness", "Line Thickness", 1.5, 6.0, 2.8, "%.1f")
     right:SliderFloat("inf_opacity", "Opacity", 0.3, 1.0, 1.0, "%.2f")
     right:Combo("inf_style", "Line Style", { "Solid", "Dashed" }, 0)
@@ -362,6 +423,17 @@ UI.AddTab("8ball hub", function(tab)
     rightCfg:Spacing()
     rightCfg:Text("8ball hub | Auto-detects table & cue.")
 end)
+
+local function getPockets(halfL, halfW)
+    return {
+        { x = -halfL, z = -halfW, r = CORNER_POCKET_R },
+        { x =  halfL, z = -halfW, r = CORNER_POCKET_R },
+        { x = -halfL, z =  halfW, r = CORNER_POCKET_R },
+        { x =  halfL, z =  halfW, r = CORNER_POCKET_R },
+        { x =  0,     z = -halfW, r = SIDE_POCKET_R },
+        { x =  0,     z =  halfW, r = SIDE_POCKET_R },
+    }
+end
 
 local function circleTOI(ox, oz, dx, dz, cx, cz, radiusSum, maxT)
     local fx = ox - cx
@@ -378,22 +450,16 @@ local function circleTOI(ox, oz, dx, dz, cx, cz, radiusSum, maxT)
 end
 
 local function checkPocketHit(x, z, halfL, halfW)
-    local pockets = {
-        { x = -halfL, z = -halfW, r = CORNER_POCKET_R },
-        { x =  halfL, z = -halfW, r = CORNER_POCKET_R },
-        { x = -halfL, z =  halfW, r = CORNER_POCKET_R },
-        { x =  halfL, z =  halfW, r = CORNER_POCKET_R },
-        { x =  0,     z = -halfW, r = SIDE_POCKET_R },
-        { x =  0,     z =  halfW, r = SIDE_POCKET_R },
-    }
-    for _, p in ipairs(pockets) do
+    for _, p in ipairs(getPockets(halfL, halfW)) do
         local dx = x - p.x
         local dz = z - p.z
-        if (dx * dx + dz * dz) <= (p.r * p.r) then
-            return p.x, p.z
+        local d2 = dx * dx + dz * dz
+        if d2 <= (p.r * p.r) then
+            local certainty = d2 <= ((p.r * 0.72) ^ 2)
+            return p.x, p.z, certainty
         end
     end
-    return nil, nil
+    return nil, nil, false
 end
 
 local function raycastTable(ox, oz, dx, dz, balls, ignoreName, ballR, halfL, halfW)
@@ -430,13 +496,60 @@ local function raycastTable(ox, oz, dx, dz, balls, ignoreName, ballR, halfL, hal
 
     local hx = ox + dx * bestT
     local hz = oz + dz * bestT
+    local certain = false
 
     if hitType == "rail" then
-        local px, pz = checkPocketHit(hx, hz, halfL, halfW)
-        if px then hitType = "pocket"; hx, hz = px, pz end
+        local px, pz, cert = checkPocketHit(hx, hz, halfL, halfW)
+        if px then
+            hitType = "pocket"
+            hx, hz = px, pz
+            certain = cert
+        end
     end
 
-    return hitType, hx, hz, nx, nz, hitBall
+    return hitType, hx, hz, nx, nz, hitBall, certain
+end
+
+local function findBestPocketForBall(cbx, cbz, targetBall, balls, ballR, halfL, halfW)
+    local pockets = getPockets(halfL, halfW)
+    local bestScore = -1e9
+    local bestPx, bestPz, bestGx, bestGz = nil, nil, nil, nil
+
+    for _, p in ipairs(pockets) do
+        local ox = p.x - targetBall.lx
+        local oz = p.z - targetBall.lz
+        local oDist = math.sqrt(ox * ox + oz * oz)
+        if oDist > 0.2 then
+            local odx, odz = ox / oDist, oz / oDist
+            local hType, hx, hz = raycastTable(targetBall.lx, targetBall.lz, odx, odz, balls, targetBall.name, ballR, halfL, halfW)
+            if hType == "pocket" and math.abs(hx - p.x) < 0.25 and math.abs(hz - p.z) < 0.25 then
+                local gx = targetBall.lx - odx * (ballR * 2)
+                local gz = targetBall.lz - odz * (ballR * 2)
+                if math.abs(gx) < halfL - ballR and math.abs(gz) < halfW - ballR then
+                    local cx = gx - cbx
+                    local cz = gz - cbz
+                    local cDist = math.sqrt(cx * cx + cz * cz)
+                    if cDist > 0.1 then
+                        local cdx, cdz = cx / cDist, cz / cDist
+                        local dot = cdx * odx + cdz * odz
+                        if dot > 0.15 then
+                            local chType, _, _, _, _, chBall = raycastTable(cbx, cbz, cdx, cdz, balls, "CueBall", ballR, halfL, halfW)
+                            if chType == "ball" and chBall and chBall.name == targetBall.name then
+                                local score = dot * 10 - (oDist + cDist) * 0.25
+                                if score > bestScore then
+                                    bestScore = score
+                                    bestPx, bestPz = p.x, p.z
+                                    bestGx, bestGz = gx, gz
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return bestPx, bestPz, bestGx, bestGz
 end
 
 local function isShotInvalid()
@@ -544,6 +657,8 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local opacity = UI.GetValue("inf_opacity") or 1.0
     local useOutline = UI.GetValue("inf_outline")
     local blockInvalid = UI.GetValue("inf_block_invalid")
+    local showPower = UI.GetValue("inf_power_hint")
+    local showFinder = UI.GetValue("inf_pocket_finder")
     local mainColor = colors.main
     local ghostColor = colors.ghost
     local objColor = colors.obj
@@ -551,17 +666,15 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local pocketColor = colors.pocket
 
     local maxBounces = UI.GetValue("inf_bounces") or 2
-    local maxObjBounces = UI.GetValue("inf_obj_bounces") or 1
+    local maxObjBounces = UI.GetValue("inf_obj_bounces") or 2
     local showGhost = UI.GetValue("inf_ghost")
     local showObj = UI.GetValue("inf_obj_line")
     local showDeflect = UI.GetValue("inf_cue_deflect")
     local showPocket = UI.GetValue("inf_pocket_check")
-    local showPower = UI.GetValue("inf_power_hint")
     local styleIdx = UI.GetValue("inf_style") or 0
 
     local clothCF = cloth.CFrame
-    local ballR = cueBall.Size.X * 0.5
-    if ballR < 0.05 then ballR = DEFAULT_BALL_R end
+    local ballR = PHYS_BALL_R
     local ballY = cueBall.Position.Y
     local halfL, halfW = DEFAULT_HALF_L, DEFAULT_HALF_W
 
@@ -602,10 +715,10 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local curDx, curDz = dx, dz
     local cueTravelStuds = 0
     local hitBallInfo, hitGhostX, hitGhostZ = nil, nil, nil
-    local pocketed, pocketWorldPos = false, nil
+    local pocketed, pocketCertain, pocketWorldPos = false, false, nil
 
     for bounce = 0, maxBounces do
-        local hitType, hx, hz, nx, nz, hBall = raycastTable(cx, cz, curDx, curDz, balls, "CueBall", ballR, halfL, halfW)
+        local hitType, hx, hz, nx, nz, hBall, cert = raycastTable(cx, cz, curDx, curDz, balls, "CueBall", ballR, halfL, halfW)
         cueTravelStuds = cueTravelStuds + math.sqrt((hx - cx)^2 + (hz - cz)^2)
         if not invalidShot then
             mainIdx = mainIdx + 1
@@ -620,7 +733,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
         if hitType == "ball" and hBall then
             hitBallInfo = hBall; hitGhostX, hitGhostZ = hx, hz; break
         elseif hitType == "pocket" then
-            pocketed = true; pocketWorldPos = toWorldY(hx, hz); break
+            pocketed = true; pocketCertain = cert; pocketWorldPos = toWorldY(hx, hz); break
         elseif hitType == "rail" then
             local dot = curDx * nx + curDz * nz
             curDx = curDx - 2 * dot * nx; curDz = curDz - 2 * dot * nz
@@ -698,14 +811,14 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                 local objIdx = 0
                 local ocx, ocz, odx, odz = hitBallInfo.lx, hitBallInfo.lz, ox, oz
                 for b = 0, maxObjBounces do
-                    local hType, ohx, ohz, onx, onz = raycastTable(ocx, ocz, odx, odz, balls, hitBallInfo.name, ballR, halfL, halfW)
+                    local hType, ohx, ohz, onx, onz, _, cert = raycastTable(ocx, ocz, odx, odz, balls, hitBallInfo.name, ballR, halfL, halfW)
                     objTravelStuds = objTravelStuds + math.sqrt((ohx - ocx)^2 + (ohz - ocz)^2)
                     objIdx = objIdx + 1
                     if objIdx <= MAX_OBJ_SEGS then
                         drawWorldSegment(pool.objOut[objIdx], pool.obj[objIdx], toWorldY(ocx, ocz), toWorldY(ohx, ohz), objColor, thickness, opacity, useOutline)
                     end
                     if hType == "pocket" then
-                        pocketed = true; pocketWorldPos = toWorldY(ohx, ohz); break
+                        pocketed = true; pocketCertain = cert; pocketWorldPos = toWorldY(ohx, ohz); break
                     elseif hType == "rail" then
                         local dot = odx * onx + odz * onz
                         odx = odx - 2 * dot * onx; odz = odz - 2 * dot * onz
@@ -715,8 +828,9 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                     end
                 end
             else
-                local _, ohx, ohz = raycastTable(hitBallInfo.lx, hitBallInfo.lz, ox, oz, balls, hitBallInfo.name, ballR, halfL, halfW)
+                local hType, ohx, ohz, _, _, _, cert = raycastTable(hitBallInfo.lx, hitBallInfo.lz, ox, oz, balls, hitBallInfo.name, ballR, halfL, halfW)
                 objTravelStuds = math.sqrt((ohx - hitBallInfo.lx)^2 + (ohz - hitBallInfo.lz)^2)
+                if hType == "pocket" then pocketed = true; pocketCertain = cert; pocketWorldPos = toWorldY(ohx, ohz) end
             end
 
             if showDeflect then
@@ -734,12 +848,16 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
             if showPower then
                 local gs, gv = WorldToScreen(ghostWorld)
                 if gv then
-                    local cosT = math.clamp(curDx * ox + curDz * oz, 0.2, 1.0)
+                    local cosT = math.clamp(curDx * ox + curDz * oz, 0.18, 1.0)
                     local dCueIn = cueTravelStuds / 0.16
-                    local dObjIn = (objTravelStuds / 0.16) + 12.0
-                    local vReq = math.sqrt(2 * 4.826 * (dCueIn + dObjIn / (cosT * cosT * 0.90)))
-                    local pwrPct = math.clamp(math.floor(((vReq - 12) / 208) * 100 + 0.5), 12, 100)
-                    pool.powerText.Position = Vector2.new(gs.X, gs.Y - 26)
+                    local dObjIn = (objTravelStuds / 0.16) + 22.0
+                    local aRoll = 4.826
+                    local vObjReq = math.sqrt(2 * aRoll * dObjIn)
+                    local vAfterHit = vObjReq / (cosT * 0.95)
+                    local vCueReq = math.sqrt(vAfterHit * vAfterHit + 2 * aRoll * dCueIn)
+                    local pwrPct = speedToPowerPct(vCueReq)
+
+                    pool.powerText.Position = Vector2.new(gs.X, gs.Y - 28)
                     if scratchRisk then
                         pool.powerText.Text = string.format("PWR %d%% | SCRATCH", pwrPct)
                         pool.powerText.Color = colors.invalid
@@ -753,22 +871,65 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
         end
     end
 
+    if showFinder and not pocketed then
+        local targetB = hitBallInfo
+        local px, pz, gx, gz
+        if targetB then
+            px, pz, gx, gz = findBestPocketForBall(cbLocal.X, cbLocal.Z, targetB, balls, ballR, halfL, halfW)
+        else
+            for _, b in ipairs(balls) do
+                px, pz, gx, gz = findBestPocketForBall(cbLocal.X, cbLocal.Z, b, balls, ballR, halfL, halfW)
+                if px then
+                    targetB = b
+                    break
+                end
+            end
+        end
+        if targetB and px and gx then
+            local bWorld = toWorldY(targetB.lx, targetB.lz)
+            local pWorld = toWorldY(px, pz)
+            local gWorld = toWorldY(gx, gz)
+            drawWorldSegment(pool.assistLineOut, pool.assistLine, bWorld, pWorld, colors.assist, 1.8, 0.85, useOutline)
+            drawWorldSegment(pool.assistCueOut, pool.assistCue, cueBall.Position, gWorld, colors.assist, 1.6, 0.70, useOutline)
+            local gs, gv = WorldToScreen(gWorld)
+            if gv then
+                pool.assistGhost.Position = gs
+                pool.assistGhost.Visible = true
+            end
+            local ps, pv = WorldToScreen(pWorld)
+            if pv then
+                pool.assistPocket.Position = ps
+                pool.assistPocket.Visible = true
+            end
+        end
+    end
+
     if showPocket and pocketed and pocketWorldPos then
         local ps, pv = WorldToScreen(pocketWorldPos)
         if pv then
+            local pCol = pocketCertain and colors.pocket or Color3.fromRGB(255, 210, 50)
             if useOutline then
                 pool.pocketOut.Position = ps
                 pool.pocketOut.Transparency = 1
                 pool.pocketOut.Visible = true
             end
-            pool.pocketRing.Position = ps; pool.pocketRing.Color = pocketColor
-            pool.pocketRing.Transparency = 1; pool.pocketRing.Visible = true
+            pool.pocketRing.Position = ps
+            pool.pocketRing.Color = pCol
+            pool.pocketRing.Transparency = 1
+            pool.pocketRing.Visible = true
+            pool.pocketDot.Position = ps
+            pool.pocketDot.Color = pCol
+            pool.pocketDot.Visible = true
+            pool.pocketText.Position = Vector2.new(ps.X, ps.Y - 26)
+            pool.pocketText.Color = pCol
+            pool.pocketText.Text = pocketCertain and "100%" or "TIGHT"
+            pool.pocketText.Visible = true
         end
     end
 
     if showHud then
         if pocketed then
-            updateHudPill(pocketColor, "POCKET", pocketColor)
+            updateHudPill(pocketColor, pocketCertain and "100% LOCK" or "POCKET", pocketColor)
         elseif hitBallInfo then
             updateHudPill(mainColor, string.upper(hitBallInfo.name), mainColor)
         else
