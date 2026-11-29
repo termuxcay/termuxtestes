@@ -18,14 +18,14 @@ local LocalPlayer = Players.LocalPlayer
 local Mouse = LocalPlayer and LocalPlayer:GetMouse()
 local CFG_FILE = "8ball_hub_cfg.json"
 
-local DEFAULT_HALF_L = 8.0
-local DEFAULT_HALF_W = 4.0
-local PHYS_BALL_R = 0.18
-local CORNER_POCKET_R = 0.34
-local SIDE_POCKET_R = 0.37
-local MAX_RAY_DIST = 40.0
 local STUDS_PER_INCH = 0.16
-local ROLL_COEFF = 0.0560
+local BALL_RADIUS_IN = 1.125
+local GRAVITY_IN = 386.09
+local SLIDE_FRICTION = 0.2
+local ROLL_FRICTION = 0.0125
+local BALL_RESTITUTION = 0.95
+local RAIL_RESTITUTION = 0.85
+local MAX_RAY_IN = 320.0
 
 local POWER_ANCHORS = {
     { 0.04, 15 },
@@ -66,6 +66,30 @@ local function powerToSpeed(p)
     return POWER_ANCHORS[#POWER_ANCHORS][2]
 end
 
+local function rollOutInches(v0)
+    if v0 <= 0 then return 0 end
+    local tSlide = v0 / (3.5 * SLIDE_FRICTION * GRAVITY_IN)
+    local vRoll = (5 / 7) * v0
+    local dSlide = (v0 + vRoll) * 0.5 * tSlide
+    local dRoll = (vRoll * vRoll) / (2 * ROLL_FRICTION * GRAVITY_IN)
+    return dSlide + dRoll
+end
+
+local function speedAfterInches(v0, distIn)
+    if v0 <= 0 or distIn <= 0 then return math.max(v0, 0) end
+    local tSlide = v0 / (3.5 * SLIDE_FRICTION * GRAVITY_IN)
+    local vRoll = (5 / 7) * v0
+    local dSlide = (v0 + vRoll) * 0.5 * tSlide
+    if distIn <= dSlide then
+        local aSlide = SLIDE_FRICTION * GRAVITY_IN
+        local sq = v0 * v0 - 2 * aSlide * distIn
+        return sq > 0 and math.sqrt(sq) or 0, true
+    end
+    local rem = distIn - dSlide
+    local sq = vRoll * vRoll - 2 * ROLL_FRICTION * GRAVITY_IN * rem
+    return sq > 0 and math.sqrt(sq) or 0, false
+end
+
 local colors = {
     main    = Color3.fromRGB(255, 235, 0),
     ghost   = Color3.fromRGB(255, 255, 255),
@@ -74,6 +98,7 @@ local colors = {
     pocket  = Color3.fromRGB(0, 255, 110),
     invalid = Color3.fromRGB(255, 45, 60),
     assist  = Color3.fromRGB(0, 225, 255),
+    combo   = Color3.fromRGB(255, 155, 40),
 }
 
 local OUTLINE_COLOR = Color3.fromRGB(10, 12, 18)
@@ -87,7 +112,7 @@ end
 
 local MAX_MAIN_SEGS = 16
 local MAX_OBJ_SEGS = 12
-local MAX_DEFLECT_SEGS = 6
+local MAX_DEFLECT_SEGS = 8
 
 local hudX, hudY = 20, 20
 local hudW, hudH = 212, 28
@@ -98,6 +123,7 @@ local pool = {
     mainOut = {}, main = {},
     objOut = {}, obj = {},
     deflectOut = {}, deflect = {},
+    comboOut = nil, comboLine = nil,
     ghostOut = nil, ghostCircle = nil, ghostInner = nil,
     stopOut = nil, stopCircle = nil, stopInner = nil, stopText = nil,
     pocketOut = nil, pocketRing = nil, pocketDot = nil, pocketText = nil,
@@ -141,6 +167,9 @@ for i = 1, MAX_DEFLECT_SEGS do
     pool.deflectOut[i] = makeLine(4.4, OUTLINE_COLOR)
     pool.deflect[i] = makeLine(2.2, colors.deflect)
 end
+
+pool.comboOut = makeLine(4.6, OUTLINE_COLOR)
+pool.comboLine = makeLine(2.4, colors.combo)
 
 pool.ghostOut = makeCircle(11, false, 4.5, OUTLINE_COLOR)
 pool.ghostCircle = makeCircle(11, false, 2.2, colors.ghost)
@@ -246,6 +275,8 @@ _G.INF_LINE_CLEANUP = function()
         pcall(function() pool.deflectOut[i]:Remove() end)
         pcall(function() pool.deflect[i]:Remove() end)
     end
+    pcall(function() pool.comboOut:Remove() end)
+    pcall(function() pool.comboLine:Remove() end)
     pcall(function() pool.ghostOut:Remove() end)
     pcall(function() pool.ghostCircle:Remove() end)
     pcall(function() pool.ghostInner:Remove() end)
@@ -328,6 +359,8 @@ local function hideAllDrawings()
         pool.deflectOut[i].Visible = false
         pool.deflect[i].Visible = false
     end
+    pool.comboOut.Visible = false
+    pool.comboLine.Visible = false
     pool.ghostOut.Visible = false
     pool.ghostCircle.Visible = false
     pool.ghostInner.Visible = false
@@ -414,7 +447,7 @@ UI.AddTab("8ball hub", function(tab)
     left:Tip("Hides trajectory and marks opponent balls in red.")
 
     left:Toggle("inf_power_hint", "Recommended Power %", true)
-    left:Tip("Shows ideal power % for a clean pocket shot.")
+    left:Tip("Shows ideal power % and warns if current pull is weak.")
 
     left:Toggle("inf_cue_stop", "Cue Ball Stop Marker", true)
     left:Tip("Shows where the cue ball stops based on your power.")
@@ -461,93 +494,220 @@ UI.AddTab("8ball hub", function(tab)
     rightCfg:Button("Save Config", function() SaveConfig() end)
     rightCfg:Button("Load Config", function() LoadConfig() end)
     rightCfg:Spacing()
-    rightCfg:Text("8ball hub | Auto-detects table & cue.")
+    rightCfg:Text("8ball hub | Exact cushion & jaw geometry.")
 end)
 
-local function getPockets(halfL, halfW)
-    return {
-        { x = -halfL, z = -halfW, r = CORNER_POCKET_R },
-        { x =  halfL, z = -halfW, r = CORNER_POCKET_R },
-        { x = -halfL, z =  halfW, r = CORNER_POCKET_R },
-        { x =  halfL, z =  halfW, r = CORNER_POCKET_R },
-        { x =  0,     z = -halfW, r = SIDE_POCKET_R },
-        { x =  0,     z =  halfW, r = SIDE_POCKET_R },
+local geometryCache = {}
+
+local function buildTableGeometry(halfLengthIn, halfWidthIn)
+    local key = string.format("%.2f_%.2f", halfLengthIn, halfWidthIn)
+    if geometryCache[key] then
+        return geometryCache[key]
+    end
+
+    local d = BALL_RADIUS_IN * 2
+    local cornerMouth = 2.0 * d
+    local sideMouth = 2.2 * d
+    local cornerPocketR = cornerMouth * 0.5
+    local sidePocketR = sideMouth * 0.5
+    local sideInset = sideMouth * 0.5
+    local cornerShelf = (2 / 3) * d
+    local jawRadius = 0.3
+    local facingLen = 1.6
+    local cornerRad = math.rad(38)
+    local sideRad = math.rad(13)
+
+    local cMouth = cornerMouth / math.sqrt(2)
+    local sHalf = sideMouth * 0.5
+    local cShelf = cornerShelf / math.sqrt(2)
+
+    local vx = -cMouth - cShelf
+    local vy = -cShelf
+    local proj = vx * math.cos(cornerRad) + vy * math.sin(cornerRad)
+    local disc = proj * proj - (vx * vx + vy * vy - cornerPocketR * cornerPocketR)
+    local cornerFacingLen = -proj - math.sqrt(math.max(0, disc))
+
+    local geom = {
+        halfLength = halfLengthIn,
+        halfWidth = halfWidthIn,
+        segments = {},
+        points = {},
+        pockets = {},
     }
-end
 
-local function circleTOI(ox, oz, dx, dz, cx, cz, radiusSum, maxT)
-    local fx = ox - cx
-    local fz = oz - cz
-    local b = fx * dx + fz * dz
-    local c = (fx * fx + fz * fz) - (radiusSum * radiusSum)
-    if c <= 0 then return 0 end
-    if b > 0 then return nil end
-    local disc = b * b - c
-    if disc < 0 then return nil end
-    local t = -b - math.sqrt(disc)
-    if t >= 0 and t < maxT then return t end
-    return nil
-end
+    local function addFacing(px, py, tx, ty, nx, ny, len, jRad)
+        local l = len or facingLen
+        local ex = px + tx * l
+        local ey = py + ty * l
+        table.insert(geom.segments, { ax = px, ay = py, bx = ex, by = ey, nx = nx, ny = ny })
+        table.insert(geom.points, { x = px, y = py, radius = 0 })
+        table.insert(geom.points, { x = ex, y = ey, radius = jRad or jawRadius })
+    end
 
-local function checkPocketHit(x, z, halfL, halfW)
-    for _, p in ipairs(getPockets(halfL, halfW)) do
-        local dx = x - p.x
-        local dz = z - p.z
-        local d2 = dx * dx + dz * dz
-        if d2 <= (p.r * p.r) then
-            local certainty = d2 <= ((p.r * 0.72) ^ 2)
-            return p.x, p.z, certainty
+    for _, sy in ipairs({ 1, -1 }) do
+        local ny = -sy
+        table.insert(geom.segments, {
+            ax = -halfLengthIn + cMouth, ay = sy * halfWidthIn,
+            bx = -sHalf, by = sy * halfWidthIn,
+            nx = 0, ny = ny
+        })
+        table.insert(geom.segments, {
+            ax = sHalf, ay = sy * halfWidthIn,
+            bx = halfLengthIn - cMouth, by = sy * halfWidthIn,
+            nx = 0, ny = ny
+        })
+        addFacing(-sHalf, sy * halfWidthIn, -math.sin(sideRad), sy * math.cos(sideRad), math.cos(sideRad), sy * math.sin(sideRad))
+        addFacing(sHalf, sy * halfWidthIn, math.sin(sideRad), sy * math.cos(sideRad), -math.cos(sideRad), sy * math.sin(sideRad))
+        for _, sx in ipairs({ 1, -1 }) do
+            addFacing(sx * (halfLengthIn - cMouth), sy * halfWidthIn, sx * math.cos(cornerRad), sy * math.sin(cornerRad), sx * math.sin(cornerRad), -sy * math.cos(cornerRad), cornerFacingLen, 0)
         end
     end
-    return nil, nil, false
+
+    for _, sx in ipairs({ 1, -1 }) do
+        local nx = -sx
+        table.insert(geom.segments, {
+            ax = sx * halfLengthIn, ay = -halfWidthIn + cMouth,
+            bx = sx * halfLengthIn, by = halfWidthIn - cMouth,
+            nx = nx, ny = 0
+        })
+        for _, sy in ipairs({ 1, -1 }) do
+            addFacing(sx * halfLengthIn, sy * (halfWidthIn - cMouth), sx * math.sin(cornerRad), sy * math.cos(cornerRad), -sx * math.cos(cornerRad), sy * math.sin(cornerRad), cornerFacingLen, 0)
+        end
+    end
+
+    local cx = halfLengthIn + cShelf
+    local cy = halfWidthIn + cShelf
+    geom.pockets = {
+        { x = -cx, y =  cy, radius = cornerPocketR },
+        { x =   0, y =  halfWidthIn + sideInset, radius = sidePocketR },
+        { x =  cx, y =  cy, radius = cornerPocketR },
+        { x =  cx, y = -cy, radius = cornerPocketR },
+        { x =   0, y = -halfWidthIn - sideInset, radius = sidePocketR },
+        { x = -cx, y = -cy, radius = cornerPocketR },
+    }
+
+    geometryCache[key] = geom
+    return geom
 end
 
-local function raycastTable(ox, oz, dx, dz, balls, ignoreName, ballR, halfL, halfW)
-    local minX, maxX = -halfL + ballR, halfL - ballR
-    local minZ, maxZ = -halfW + ballR, halfW - ballR
-    local bestT = MAX_RAY_DIST
-    local hitType, hitBall, nx, nz = "none", nil, 0, 0
+local function segmentTOI(px, py, dx, dy, rad, seg, maxT)
+    local v8 = dx * seg.nx + dy * seg.ny
+    if v8 >= 0 then return nil end
+    local v9 = (px - seg.ax) * seg.nx + (py - seg.ay) * seg.ny
+    if v9 < 0 then return nil end
+    local t = v9 <= rad and 0 or (v9 - rad) / -v8
+    if t > maxT then return nil end
+    local hx = px + dx * t - rad * seg.nx
+    local hy = py + dy * t - rad * seg.ny
+    local sx = seg.bx - seg.ax
+    local sy = seg.by - seg.ay
+    local proj = ((hx - seg.ax) * sx + (hy - seg.ay) * sy) / (sx * sx + sy * sy)
+    if proj < 0 or proj > 1 then return nil end
+    return t
+end
 
-    local twoR = ballR * 2
+local function pointTOI(px, py, dx, dy, rad, qx, qy, qRad, maxT)
+    local vx = px - qx
+    local vy = py - qy
+    local b = (vx * dx + vy * dy) * 2
+    if b >= 0 then return nil, 0, 0 end
+    local a = dx * dx + dy * dy
+    if a <= 0 then return nil, 0, 0 end
+    local rSum = rad + qRad
+    local c = vx * vx + vy * vy - rSum * rSum
+    local t
+    if c <= 0 then
+        t = 0
+    else
+        local disc = b * b - a * 4 * c
+        if disc < 0 then return nil, 0, 0 end
+        t = (-b - math.sqrt(disc)) / (a * 2)
+    end
+    if t > maxT then return nil, 0, 0 end
+    local nx = px + dx * t - qx
+    local ny = py + dy * t - qy
+    local len = math.sqrt(nx * nx + ny * ny)
+    if len < 1e-12 then return nil, 0, 0 end
+    return t, nx / len, ny / len
+end
+
+local function circleTOI(px, py, dx, dy, cx, cy, rad, maxT)
+    local vx = px - cx
+    local vy = py - cy
+    local b = (vx * dx + vy * dy) * 2
+    if b >= 0 then return nil end
+    local a = dx * dx + dy * dy
+    if a <= 0 then return nil end
+    local rSum = rad * 2
+    local c = vx * vx + vy * vy - rSum * rSum
+    local t
+    if c <= 0 then
+        t = 0
+    else
+        local disc = b * b - a * 4 * c
+        if disc < 0 then return nil end
+        t = (-b - math.sqrt(disc)) / (a * 2)
+    end
+    if t > maxT then return nil end
+    return t
+end
+
+local function raycastGeom(geom, ox, oy, dx, dy, balls, ignoreName, checkPockets)
+    local bestT = MAX_RAY_IN
+    local hitType = "none"
+    local hitBall = nil
+    local nx, ny = 0, 0
+    local pocketCertain = false
+
     for _, b in ipairs(balls) do
         if b.name ~= ignoreName then
-            local t = circleTOI(ox, oz, dx, dz, b.lx, b.lz, twoR, bestT)
+            local t = circleTOI(ox, oy, dx, dy, b.ix, b.iy, BALL_RADIUS_IN, bestT)
             if t and t < bestT then
-                bestT = t; hitType = "ball"; hitBall = b
+                bestT = t
+                hitType = "ball"
+                hitBall = b
             end
         end
     end
 
-    if dx > 1e-6 then
-        local t = (maxX - ox) / dx
-        if t >= 0 and t < bestT then bestT = t; hitType = "rail"; hitBall = nil; nx = -1; nz = 0 end
-    elseif dx < -1e-6 then
-        local t = (minX - ox) / dx
-        if t >= 0 and t < bestT then bestT = t; hitType = "rail"; hitBall = nil; nx = 1; nz = 0 end
-    end
-
-    if dz > 1e-6 then
-        local t = (maxZ - oz) / dz
-        if t >= 0 and t < bestT then bestT = t; hitType = "rail"; hitBall = nil; nx = 0; nz = -1 end
-    elseif dz < -1e-6 then
-        local t = (minZ - oz) / dz
-        if t >= 0 and t < bestT then bestT = t; hitType = "rail"; hitBall = nil; nx = 0; nz = 1 end
-    end
-
-    local hx = ox + dx * bestT
-    local hz = oz + dz * bestT
-    local certain = false
-
-    if hitType == "rail" then
-        local px, pz, cert = checkPocketHit(hx, hz, halfL, halfW)
-        if px then
-            hitType = "pocket"
-            hx, hz = px, pz
-            certain = cert
+    for _, seg in ipairs(geom.segments) do
+        local t = segmentTOI(ox, oy, dx, dy, BALL_RADIUS_IN, seg, bestT)
+        if t and t < bestT then
+            bestT = t
+            hitType = "rail"
+            hitBall = nil
+            nx = seg.nx
+            ny = seg.ny
         end
     end
 
-    return hitType, hx, hz, nx, nz, hitBall, certain
+    for _, pt in ipairs(geom.points) do
+        local t, pnx, pny = pointTOI(ox, oy, dx, dy, BALL_RADIUS_IN, pt.x, pt.y, pt.radius, bestT)
+        if t and t < bestT then
+            bestT = t
+            hitType = "rail"
+            hitBall = nil
+            nx = pnx
+            ny = pny
+        end
+    end
+
+    if checkPockets then
+        for _, p in ipairs(geom.pockets) do
+            local t = pointTOI(ox, oy, dx, dy, 0, p.x, p.y, p.radius, bestT)
+            if t and t < bestT then
+                bestT = t
+                hitType = "pocket"
+                hitBall = nil
+                local tCenter = pointTOI(ox, oy, dx, dy, 0, p.x, p.y, p.radius * 0.72, MAX_RAY_IN)
+                pocketCertain = tCenter ~= nil
+            end
+        end
+    end
+
+    local hx = ox + dx * bestT
+    local hy = oy + dy * bestT
+    return hitType, hx, hy, nx, ny, hitBall, pocketCertain, bestT
 end
 
 local function getLivePower()
@@ -570,36 +730,35 @@ local function getLivePower()
     return nil
 end
 
-local function findBestPocketForBall(cbx, cbz, targetBall, balls, ballR, halfL, halfW)
-    local pockets = getPockets(halfL, halfW)
+local function findBestPocketForBall(geom, cbx, cby, targetBall, balls)
     local bestScore = -1e9
-    local bestPx, bestPz, bestGx, bestGz = nil, nil, nil, nil
+    local bestPx, bestPy, bestGx, bestGy = nil, nil, nil, nil
 
-    for _, p in ipairs(pockets) do
-        local ox = p.x - targetBall.lx
-        local oz = p.z - targetBall.lz
-        local oDist = math.sqrt(ox * ox + oz * oz)
-        if oDist > 0.2 then
-            local odx, odz = ox / oDist, oz / oDist
-            local hType, hx, hz = raycastTable(targetBall.lx, targetBall.lz, odx, odz, balls, targetBall.name, ballR, halfL, halfW)
-            if hType == "pocket" and math.abs(hx - p.x) < 0.25 and math.abs(hz - p.z) < 0.25 then
-                local gx = targetBall.lx - odx * (ballR * 2)
-                local gz = targetBall.lz - odz * (ballR * 2)
-                if math.abs(gx) < halfL - ballR and math.abs(gz) < halfW - ballR then
+    for _, p in ipairs(geom.pockets) do
+        local ox = p.x - targetBall.ix
+        local oy = p.y - targetBall.iy
+        local oDist = math.sqrt(ox * ox + oy * oy)
+        if oDist > 0.5 then
+            local odx, ody = ox / oDist, oy / oDist
+            local hType, hx, hy = raycastGeom(geom, targetBall.ix, targetBall.iy, odx, ody, balls, targetBall.name, true)
+            if hType == "pocket" and math.abs(hx - p.x) < 2.8 and math.abs(hy - p.y) < 2.8 then
+                local gx = targetBall.ix - odx * (BALL_RADIUS_IN * 2)
+                local gy = targetBall.iy - ody * (BALL_RADIUS_IN * 2)
+                if math.abs(gx) < geom.halfLength - BALL_RADIUS_IN and math.abs(gy) < geom.halfWidth - BALL_RADIUS_IN then
                     local cx = gx - cbx
-                    local cz = gz - cbz
-                    local cDist = math.sqrt(cx * cx + cz * cz)
-                    if cDist > 0.1 then
-                        local cdx, cdz = cx / cDist, cz / cDist
-                        local dot = cdx * odx + cdz * odz
+                    local cy = gy - cby
+                    local cDist = math.sqrt(cx * cx + cy * cy)
+                    if cDist > 0.5 then
+                        local cdx, cdy = cx / cDist, cy / cDist
+                        local dot = cdx * odx + cdy * ody
                         if dot > 0.15 then
-                            local chType, _, _, _, _, chBall = raycastTable(cbx, cbz, cdx, cdz, balls, "CueBall", ballR, halfL, halfW)
+                            local chType, _, _, _, _, chBall = raycastGeom(geom, cbx, cby, cdx, cdy, balls, "CueBall", true)
                             if chType == "ball" and chBall and chBall.name == targetBall.name then
-                                local score = dot * 10 - (oDist + cDist) * 0.25
+                                local score = dot * 12 - (oDist + cDist) * 0.04
                                 if score > bestScore then
                                     bestScore = score
-                                    bestPx, bestPz = p.x, p.z
-                                    bestGx, bestGz = gx, gz
+                                    bestPx, bestPy = p.x, p.y
+                                    bestGx, bestGy = gx, gy
                                 end
                             end
                         end
@@ -609,7 +768,7 @@ local function findBestPocketForBall(cbx, cbz, targetBall, balls, ballR, halfL, 
         end
     end
 
-    return bestPx, bestPz, bestGx, bestGz
+    return bestPx, bestPy, bestGx, bestGy
 end
 
 local function isShotInvalid()
@@ -632,15 +791,15 @@ local function findActiveTableAndBalls()
     local cueStick = cv:FindFirstChild("CueStick")
     if not ballsFolder or not cueStick then return nil end
 
-    local cuePart = cueStick:FindFirstChild("Mesh") or cueStick:FindFirstChild("Band01")
+    local cuePart = cueStick:FindFirstChild("Mesh") or cueStick:FindFirstChild("Band01") or cueStick:FindFirstChildWhichIsA("BasePart")
     if not cuePart or not cuePart:IsA("BasePart") then return nil end
 
     local cuePos = cuePart.Position
-    if math.abs(cuePos.X) < 0.5 and math.abs(cuePos.Z) < 5.0 then
+    if cuePos.Y < 1.0 then
         return nil
     end
 
-    local bestTable, bestFolder, bestCueBall, bestDist = nil, nil, nil, 30.0
+    local bestTable, bestFolder, bestCueBall, bestDist = nil, nil, nil, 25.0
     for _, folder in ipairs(ballsFolder:GetChildren()) do
         local cb = folder:FindFirstChild("CueBall")
         if cb and cb:IsA("BasePart") then
@@ -666,10 +825,46 @@ local function findActiveTableAndBalls()
     return bestTable, cloth, bestFolder, bestCueBall, cuePart
 end
 
+local function clipAndProject(p1, p2)
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        local s1, v1 = WorldToScreen(p1)
+        local s2, v2 = WorldToScreen(p2)
+        return s1, s2, v1 and v2
+    end
+    local cf = cam.CFrame
+    local origin = cf.Position
+    local look = cf.LookVector
+    local d1 = (p1.X - origin.X) * look.X + (p1.Y - origin.Y) * look.Y + (p1.Z - origin.Z) * look.Z
+    local d2 = (p2.X - origin.X) * look.X + (p2.Y - origin.Y) * look.Y + (p2.Z - origin.Z) * look.Z
+    local near = 0.25
+    if d1 < near and d2 < near then
+        return nil, nil, false
+    end
+    local q1, q2 = p1, p2
+    if d1 < near then
+        local t = (near - d1) / (d2 - d1)
+        q1 = Vector3.new(
+            p1.X + (p2.X - p1.X) * t,
+            p1.Y + (p2.Y - p1.Y) * t,
+            p1.Z + (p2.Z - p1.Z) * t
+        )
+    elseif d2 < near then
+        local t = (near - d2) / (d1 - d2)
+        q2 = Vector3.new(
+            p2.X + (p1.X - p2.X) * t,
+            p2.Y + (p1.Y - p2.Y) * t,
+            p2.Z + (p1.Z - p2.Z) * t
+        )
+    end
+    local s1, v1 = WorldToScreen(q1)
+    local s2, v2 = WorldToScreen(q2)
+    return s1, s2, v1 and v2
+end
+
 local function drawWorldSegment(outObj, lineObj, p1, p2, color, thickness, opacity, useOutline)
-    local s1, v1 = WorldToScreen(p1)
-    local s2, v2 = WorldToScreen(p2)
-    if v1 and v2 then
+    local s1, s2, ok = clipAndProject(p1, p2)
+    if ok then
         if useOutline and outObj then
             outObj.From = s1
             outObj.To = s2
@@ -735,52 +930,74 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local styleIdx = UI.GetValue("inf_style") or 0
 
     local clothCF = cloth.CFrame
-    local ballR = PHYS_BALL_R
+    local measuredL = (cloth.Size.X - 0.58) / STUDS_PER_INCH
+    local measuredW = (cloth.Size.Z - 0.60) / STUDS_PER_INCH
+    local halfL = (measuredL > 60 and measuredL < 120) and (measuredL * 0.5) or 50.0
+    local halfW = (measuredW > 30 and measuredW < 70) and (measuredW * 0.5) or 25.0
+    local geom = buildTableGeometry(halfL, halfW)
+
     local ballY = cueBall.Position.Y
-    local halfL, halfW = DEFAULT_HALF_L, DEFAULT_HALF_W
 
     local balls = {}
     for _, b in ipairs(ballsFolder:GetChildren()) do
         if b:IsA("BasePart") and b.Name ~= "CueBall" then
             if math.abs(b.Position.Y - ballY) < 0.25 then
                 local lp = clothCF:PointToObjectSpace(b.Position)
-                if math.abs(lp.X) <= halfL and math.abs(lp.Z) <= halfW then
-                    table.insert(balls, { name = b.Name, lx = lp.X, lz = lp.Z, part = b })
+                local ix, iy = lp.X / STUDS_PER_INCH, lp.Z / STUDS_PER_INCH
+                if math.abs(ix) <= halfL + 4.5 and math.abs(iy) <= halfW + 4.5 then
+                    table.insert(balls, { name = b.Name, ix = ix, iy = iy, part = b })
                 end
             end
         end
     end
 
-    local aimWorld = Vector3.new(cueBall.Position.X - cuePart.Position.X, 0, cueBall.Position.Z - cuePart.Position.Z)
-    if aimWorld.Magnitude < 0.01 then hideAllDrawings() return end
-    aimWorld = aimWorld.Unit
+    local toBallVec = Vector3.new(cueBall.Position.X - cuePart.Position.X, 0, cueBall.Position.Z - cuePart.Position.Z)
+    local toBallLen = math.sqrt(toBallVec.X * toBallVec.X + toBallVec.Z * toBallVec.Z)
+    if toBallLen < 0.01 then hideAllDrawings() return end
+    local tbX, tbZ = toBallVec.X / toBallLen, toBallVec.Z / toBallLen
+
+    local look = cuePart.CFrame.LookVector
+    local lookLen = math.sqrt(look.X * look.X + look.Z * look.Z)
+    local ax, az = tbX, tbZ
+    if lookLen > 0.1 then
+        local lx, lz = look.X / lookLen, look.Z / lookLen
+        local dotFwd = lx * tbX + lz * tbZ
+        if -dotFwd > 0.75 then
+            ax, az = -lx, -lz
+        elseif dotFwd > 0.75 then
+            ax, az = lx, lz
+        end
+    end
+    local aimWorld = Vector3.new(ax, 0, az)
 
     local cbLocal = clothCF:PointToObjectSpace(cueBall.Position)
     local dirLocal = clothCF:VectorToObjectSpace(aimWorld)
-    local dx, dz = dirLocal.X, dirLocal.Z
-    local dLen = math.sqrt(dx * dx + dz * dz)
+    local dx, dy = dirLocal.X, dirLocal.Z
+    local dLen = math.sqrt(dx * dx + dy * dy)
     if dLen < 1e-6 then hideAllDrawings() return end
-    dx, dz = dx / dLen, dz / dLen
+    dx, dy = dx / dLen, dy / dLen
 
-    local function toWorldY(lx, lz)
-        local w = clothCF:PointToWorldSpace(Vector3.new(lx, 0, lz))
+    local function toWorldY(ix, iy)
+        local w = clothCF:PointToWorldSpace(Vector3.new(ix * STUDS_PER_INCH, 0, iy * STUDS_PER_INCH))
         return Vector3.new(w.X, ballY, w.Z)
     end
 
     hideAllDrawings()
 
     local invalidShot = blockInvalid and isShotInvalid()
+    local livePwr = getLivePower()
 
     local mainIdx = 0
-    local cx, cz = cbLocal.X, cbLocal.Z
-    local curDx, curDz = dx, dz
-    local cueTravelStuds = 0
-    local hitBallInfo, hitGhostX, hitGhostZ = nil, nil, nil
+    local cx, cy = cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH
+    local curDx, curDy = dx, dy
+    local cueTravelIn = 0
+    local cueBounces = 0
+    local hitBallInfo, hitGhostX, hitGhostY = nil, nil, nil
     local pocketed, pocketCertain, pocketWorldPos = false, false, nil
 
     for bounce = 0, maxBounces do
-        local hitType, hx, hz, nx, nz, hBall, cert = raycastTable(cx, cz, curDx, curDz, balls, "CueBall", ballR, halfL, halfW)
-        cueTravelStuds = cueTravelStuds + math.sqrt((hx - cx)^2 + (hz - cz)^2)
+        local hitType, hx, hy, nx, ny, hBall, cert, segIn = raycastGeom(geom, cx, cy, curDx, curDy, balls, "CueBall", true)
+        cueTravelIn = cueTravelIn + segIn
         if not invalidShot then
             mainIdx = mainIdx + 1
             if mainIdx <= MAX_MAIN_SEGS then
@@ -788,28 +1005,30 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                 if styleIdx == 1 and (bounce % 2 == 1) then
                     segColor = Color3.new(mainColor.R * 0.75, mainColor.G * 0.75, mainColor.B * 0.75)
                 end
-                drawWorldSegment(pool.mainOut[mainIdx], pool.main[mainIdx], toWorldY(cx, cz), toWorldY(hx, hz), segColor, thickness, opacity, useOutline)
+                drawWorldSegment(pool.mainOut[mainIdx], pool.main[mainIdx], toWorldY(cx, cy), toWorldY(hx, hy), segColor, thickness, opacity, useOutline)
             end
         end
         if hitType == "ball" and hBall then
-            hitBallInfo = hBall; hitGhostX, hitGhostZ = hx, hz; break
+            hitBallInfo = hBall; hitGhostX, hitGhostY = hx, hy; break
         elseif hitType == "pocket" then
-            pocketed = true; pocketCertain = cert; pocketWorldPos = toWorldY(hx, hz); break
+            pocketed = true; pocketCertain = cert; pocketWorldPos = toWorldY(hx, hy); break
         elseif hitType == "rail" then
-            local dot = curDx * nx + curDz * nz
-            curDx = curDx - 2 * dot * nx; curDz = curDz - 2 * dot * nz
-            cx = math.clamp(hx + nx * 0.004, -halfL + ballR + 0.001, halfL - ballR - 0.001)
-            cz = math.clamp(hz + nz * 0.004, -halfW + ballR + 0.001, halfW - ballR - 0.001)
+            cueBounces = cueBounces + 1
+            local dot = curDx * nx + curDy * ny
+            curDx = curDx - 2 * dot * nx
+            curDy = curDy - 2 * dot * ny
+            cx = hx + nx * 0.02
+            cy = hy + ny * 0.02
         else
             break
         end
     end
 
     if invalidShot then
-        local markPos = hitBallInfo and hitBallInfo.part.Position or (hitGhostX and toWorldY(hitGhostX, hitGhostZ) or nil)
+        local markPos = hitBallInfo and hitBallInfo.part.Position or (hitGhostX and toWorldY(hitGhostX, hitGhostY) or nil)
         if markPos then
             local bs, bv = WorldToScreen(markPos)
-            local edgeS, edgeV = WorldToScreen(markPos + Vector3.new(ballR, 0, 0))
+            local edgeS, edgeV = WorldToScreen(markPos + Vector3.new(BALL_RADIUS_IN * STUDS_PER_INCH, 0, 0))
             if bv then
                 local dxS = edgeS.X - bs.X
                 local dyS = edgeS.Y - bs.Y
@@ -838,13 +1057,11 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
         return
     end
 
-    local livePwr = getLivePower()
-
     if hitBallInfo and hitGhostX then
-        local ghostWorld = toWorldY(hitGhostX, hitGhostZ)
+        local ghostWorld = toWorldY(hitGhostX, hitGhostY)
         if showGhost then
             local gs, gv = WorldToScreen(ghostWorld)
-            local edgeS, edgeV = WorldToScreen(ghostWorld + Vector3.new(ballR, 0, 0))
+            local edgeS, edgeV = WorldToScreen(ghostWorld + Vector3.new(BALL_RADIUS_IN * STUDS_PER_INCH, 0, 0))
             if gv then
                 local dxS = edgeS.X - gs.X
                 local dyS = edgeS.Y - gs.Y
@@ -865,105 +1082,170 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
             end
         end
 
-        local ox, oz = hitBallInfo.lx - hitGhostX, hitBallInfo.lz - hitGhostZ
-        local oLen = math.sqrt(ox * ox + oz * oz)
-        local objTravelStuds = 0
+        local ox, oy = hitBallInfo.ix - hitGhostX, hitBallInfo.iy - hitGhostY
+        local oLen = math.sqrt(ox * ox + oy * oy)
+        local objTravelIn = 0
         local objBounces = 0
+        local objBlocked = false
         local scratchRisk = false
+
         if oLen > 1e-6 then
-            ox, oz = ox / oLen, oz / oLen
-            if showObj then
-                local objIdx = 0
-                local ocx, ocz, odx, odz = hitBallInfo.lx, hitBallInfo.lz, ox, oz
-                for b = 0, maxObjBounces do
-                    local hType, ohx, ohz, onx, onz, _, cert = raycastTable(ocx, ocz, odx, odz, balls, hitBallInfo.name, ballR, halfL, halfW)
-                    objTravelStuds = objTravelStuds + math.sqrt((ohx - ocx)^2 + (ohz - ocz)^2)
+            ox, oy = ox / oLen, oy / oLen
+            local ocx, ocy, odx, ody = hitBallInfo.ix, hitBallInfo.iy, ox, oy
+            local objIdx = 0
+
+            for b = 0, maxObjBounces do
+                local hType, ohx, ohy, onx, ony, comboBall, cert, segIn = raycastGeom(geom, ocx, ocy, odx, ody, balls, hitBallInfo.name, true)
+                objTravelIn = objTravelIn + segIn
+                if showObj and objIdx < MAX_OBJ_SEGS then
                     objIdx = objIdx + 1
-                    if objIdx <= MAX_OBJ_SEGS then
-                        drawWorldSegment(pool.objOut[objIdx], pool.obj[objIdx], toWorldY(ocx, ocz), toWorldY(ohx, ohz), objColor, thickness, opacity, useOutline)
+                    drawWorldSegment(pool.objOut[objIdx], pool.obj[objIdx], toWorldY(ocx, ocy), toWorldY(ohx, ohy), objColor, thickness, opacity, useOutline)
+                end
+                if hType == "pocket" then
+                    pocketed = true; pocketCertain = cert; pocketWorldPos = toWorldY(ohx, ohy); break
+                elseif hType == "ball" and comboBall then
+                    objBlocked = true
+                    if showObj then
+                        local cDirX = comboBall.ix - ohx
+                        local cDirY = comboBall.iy - ohy
+                        local cLen = math.sqrt(cDirX * cDirX + cDirY * cDirY)
+                        if cLen > 1e-6 then
+                            cDirX, cDirY = cDirX / cLen, cDirY / cLen
+                            local chType, chx, chy, _, _, _, cCert = raycastGeom(geom, comboBall.ix, comboBall.iy, cDirX, cDirY, balls, comboBall.name, true)
+                            drawWorldSegment(pool.comboOut, pool.comboLine, toWorldY(comboBall.ix, comboBall.iy), toWorldY(chx, chy), colors.combo, thickness, opacity, useOutline)
+                            if chType == "pocket" then
+                                pocketed = true; pocketCertain = cCert; pocketWorldPos = toWorldY(chx, chy)
+                            end
+                        end
                     end
-                    if hType == "pocket" then
-                        pocketed = true; pocketCertain = cert; pocketWorldPos = toWorldY(ohx, ohz); break
-                    elseif hType == "rail" then
-                        objBounces = objBounces + 1
-                        local dot = odx * onx + odz * onz
-                        odx = odx - 2 * dot * onx; odz = odz - 2 * dot * onz
-                        ocx = math.clamp(ohx + onx * 0.004, -halfL + ballR + 0.001, halfL - ballR - 0.001)
-                        ocz = math.clamp(ohz + onz * 0.004, -halfW + ballR + 0.001, halfW - ballR - 0.001)
+                    break
+                elseif hType == "rail" then
+                    objBounces = objBounces + 1
+                    local dot = odx * onx + ody * ony
+                    odx = odx - 2 * dot * onx
+                    ody = ody - 2 * dot * ony
+                    ocx = ohx + onx * 0.02
+                    ocy = ohy + ony * 0.02
+                else
+                    break
+                end
+            end
+
+            local cosT = math.clamp(curDx * ox + curDy * oy, 0.15, 1.0)
+            local aRoll = ROLL_FRICTION * GRAVITY_IN
+            local entrySpeedRoll = pocketed and 24.0 or 14.0
+            local vObjRollReq = math.sqrt(entrySpeedRoll * entrySpeedRoll + 2 * aRoll * objTravelIn)
+            local railLossObj = (0.78 ^ objBounces)
+            local railLossCue = (0.78 ^ cueBounces)
+            local vObjInitialReq = vObjRollReq / ((5 / 7) * railLossObj)
+            local vCueAtHitReq = vObjInitialReq / (0.975 * cosT)
+            local vCueStartRollReq = math.sqrt(vCueAtHitReq * vCueAtHitReq + 2 * aRoll * cueTravelIn)
+            local vLaunchReq = vCueStartRollReq / ((5 / 7) * railLossCue)
+            local recPct = speedToPowerPct(vLaunchReq)
+
+            local activePwr = livePwr or (recPct / 100)
+            local vLaunch = powerToSpeed(activePwr)
+            local vAtHit = speedAfterInches(vLaunch * railLossCue, cueTravelIn)
+            local cueReachesBall = vAtHit > 1.0
+            local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
+            local vDeflect0 = vAtHit * math.max(sinT, 0.08)
+            local deflectBudgetIn = cueReachesBall and rollOutInches(vDeflect0) or 0
+            local vObj0 = 0.975 * vAtHit * cosT
+            local objMaxReachIn = cueReachesBall and (rollOutInches(vObj0) * railLossObj) or 0
+
+            local dot = curDx * ox + curDy * oy
+            local tx, ty = curDx - dot * ox, curDy - dot * oy
+            local tLen = math.sqrt(tx * tx + ty * ty)
+
+            if not cueReachesBall and showCueStop and livePwr then
+                local rem = rollOutInches(vLaunch)
+                local scx, scy = cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH
+                local sdx, sdy = dx, dy
+                local stopX, stopY = scx, scy
+                for _ = 0, maxBounces do
+                    local sType, shx, shy, snx, sny, _, _, segIn = raycastGeom(geom, scx, scy, sdx, sdy, balls, "CueBall", true)
+                    if rem <= segIn then
+                        stopX = scx + sdx * rem
+                        stopY = scy + sdy * rem
+                        break
+                    end
+                    rem = rem - segIn
+                    stopX, stopY = shx, shy
+                    if sType == "rail" then
+                        rem = rem * 0.62
+                        local rdot = sdx * snx + sdy * sny
+                        sdx = sdx - 2 * rdot * snx
+                        sdy = sdy - 2 * rdot * sny
+                        scx = shx + snx * 0.02
+                        scy = shy + sny * 0.02
                     else
                         break
                     end
                 end
-            else
-                local hType, ohx, ohz, _, _, _, cert = raycastTable(hitBallInfo.lx, hitBallInfo.lz, ox, oz, balls, hitBallInfo.name, ballR, halfL, halfW)
-                objTravelStuds = math.sqrt((ohx - hitBallInfo.lx)^2 + (ohz - hitBallInfo.lz)^2)
-                if hType == "pocket" then pocketed = true; pocketCertain = cert; pocketWorldPos = toWorldY(ohx, ohz) end
-            end
-
-            local cosT = math.clamp(curDx * ox + curDz * oz, 0.18, 1.0)
-            local dCueIn = cueTravelStuds / STUDS_PER_INCH
-            local dObjIn = objTravelStuds / STUDS_PER_INCH
-            local entrySpeed = pocketed and 38.0 or 26.0
-            local objNeedIn = dObjIn + (ROLL_COEFF * entrySpeed * entrySpeed) + (objBounces * 28.0)
-            local vObjReq = math.sqrt(objNeedIn / ROLL_COEFF)
-            local vAfterHit = vObjReq / (cosT * 0.95)
-            local vCueReq = math.sqrt(vAfterHit * vAfterHit + (dCueIn / ROLL_COEFF))
-            local recPct = speedToPowerPct(vCueReq)
-
-            local activePwr = livePwr or (recPct / 100)
-            local vLaunch = powerToSpeed(activePwr)
-            local vAtImpactSq = math.max(0, vLaunch * vLaunch - (dCueIn / ROLL_COEFF))
-            local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
-            local vDeflect = math.sqrt(vAtImpactSq) * math.max(sinT, 0.12)
-            local deflectBudgetStuds = (ROLL_COEFF * vDeflect * vDeflect) * STUDS_PER_INCH
-
-            local dot = curDx * ox + curDz * oz
-            local tx, tz = curDx - dot * ox, curDz - dot * oz
-            local tLen = math.sqrt(tx * tx + tz * tz)
-
-            if tLen > 0.02 and (showDeflect or showCueStop) then
-                tx, tz = tx / tLen, tz / tLen
-                local dcx, dcz = hitGhostX, hitGhostZ
-                local ddx, ddz = tx, tz
-                local rem = deflectBudgetStuds
-                local stopX, stopZ = dcx, dcz
+                local ss, sv = WorldToScreen(toWorldY(stopX, stopY))
+                if sv then
+                    if useOutline then
+                        pool.stopOut.Position = ss
+                        pool.stopOut.Visible = true
+                    end
+                    pool.stopCircle.Position = ss
+                    pool.stopCircle.Color = Color3.fromRGB(255, 195, 45)
+                    pool.stopCircle.Visible = true
+                    pool.stopInner.Position = ss
+                    pool.stopInner.Color = Color3.fromRGB(255, 195, 45)
+                    pool.stopInner.Visible = true
+                    pool.stopText.Position = Vector2.new(ss.X, ss.Y - 18)
+                    pool.stopText.Color = Color3.fromRGB(255, 195, 45)
+                    pool.stopText.Text = "TOO WEAK"
+                    pool.stopText.Visible = true
+                end
+            elseif tLen > 0.02 and (showDeflect or showCueStop) then
+                tx, ty = tx / tLen, ty / tLen
+                local dcx, dcy = hitGhostX, hitGhostY
+                local ddx, ddy = tx, ty
+                local rem = deflectBudgetIn
+                local stopX, stopY = dcx, dcy
                 local defIdx = 0
 
-                for db = 0, 3 do
-                    local dType, dhx, dhz, dnx, dnz = raycastTable(dcx, dcz, ddx, ddz, balls, hitBallInfo.name, ballR, halfL, halfW)
-                    local segLen = math.sqrt((dhx - dcx)^2 + (dhz - dcz)^2)
-                    if rem <= segLen then
-                        stopX = dcx + ddx * rem
-                        stopZ = dcz + ddz * rem
-                        if showDeflect and defIdx < MAX_DEFLECT_SEGS then
-                            defIdx = defIdx + 1
-                            drawWorldSegment(pool.deflectOut[defIdx], pool.deflect[defIdx], toWorldY(dcx, dcz), toWorldY(stopX, stopZ), deflectColor, math.max(1.8, thickness * 0.8), opacity * 0.95, useOutline)
-                        end
-                        break
-                    else
-                        if showDeflect and defIdx < MAX_DEFLECT_SEGS then
-                            defIdx = defIdx + 1
-                            drawWorldSegment(pool.deflectOut[defIdx], pool.deflect[defIdx], toWorldY(dcx, dcz), toWorldY(dhx, dhz), deflectColor, math.max(1.8, thickness * 0.8), opacity * 0.95, useOutline)
-                        end
-                        rem = rem - segLen
-                        stopX, stopZ = dhx, dhz
-                        if dType == "pocket" then
-                            scratchRisk = true
+                if rem <= 0.1 then
+                    stopX, stopY = dcx, dcy
+                else
+                    for _ = 0, 5 do
+                        local dType, dhx, dhy, dnx, dny, _, _, segIn = raycastGeom(geom, dcx, dcy, ddx, ddy, balls, hitBallInfo.name, true)
+                        if rem <= segIn then
+                            stopX = dcx + ddx * rem
+                            stopY = dcy + ddy * rem
+                            if showDeflect and defIdx < MAX_DEFLECT_SEGS then
+                                defIdx = defIdx + 1
+                                drawWorldSegment(pool.deflectOut[defIdx], pool.deflect[defIdx], toWorldY(dcx, dcy), toWorldY(stopX, stopY), deflectColor, math.max(1.8, thickness * 0.8), opacity * 0.95, useOutline)
+                            end
                             break
-                        elseif dType == "rail" then
-                            rem = rem * 0.78
-                            local rdot = ddx * dnx + ddz * dnz
-                            ddx = ddx - 2 * rdot * dnx
-                            ddz = ddz - 2 * rdot * dnz
-                            dcx, dcz = dhx + dnx * 0.002, dhz + dnz * 0.002
                         else
-                            break
+                            if showDeflect and defIdx < MAX_DEFLECT_SEGS then
+                                defIdx = defIdx + 1
+                                drawWorldSegment(pool.deflectOut[defIdx], pool.deflect[defIdx], toWorldY(dcx, dcy), toWorldY(dhx, dhy), deflectColor, math.max(1.8, thickness * 0.8), opacity * 0.95, useOutline)
+                            end
+                            rem = rem - segIn
+                            stopX, stopY = dhx, dhy
+                            if dType == "pocket" then
+                                scratchRisk = true
+                                break
+                            elseif dType == "rail" then
+                                rem = rem * 0.62
+                                local rdot = ddx * dnx + ddy * dny
+                                ddx = ddx - 2 * rdot * dnx
+                                ddy = ddy - 2 * rdot * dny
+                                dcx = dhx + dnx * 0.02
+                                dcy = dhy + dny * 0.02
+                            else
+                                break
+                            end
                         end
                     end
                 end
 
                 if showCueStop then
-                    local stopWorld = toWorldY(stopX, stopZ)
+                    local stopWorld = toWorldY(stopX, stopY)
                     local ss, sv = WorldToScreen(stopWorld)
                     if sv then
                         local sCol = scratchRisk and colors.invalid or deflectColor
@@ -993,8 +1275,17 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                         pool.powerText.Text = string.format("REC %d%% | SCRATCH", recPct)
                         pool.powerText.Color = colors.invalid
                     elseif livePwr then
-                        pool.powerText.Text = string.format("PWR %d%% (REC %d%%)", math.floor(livePwr * 100 + 0.5), recPct)
-                        pool.powerText.Color = pocketed and colors.pocket or Color3.fromRGB(0, 235, 255)
+                        local lpPct = math.floor(livePwr * 100 + 0.5)
+                        if not cueReachesBall or (pocketed and objMaxReachIn < objTravelIn + 4) then
+                            pool.powerText.Text = string.format("PWR %d%% (WEAK - REC %d%%)", lpPct, recPct)
+                            pool.powerText.Color = Color3.fromRGB(255, 195, 45)
+                        elseif pocketed then
+                            pool.powerText.Text = string.format("PWR %d%% (OK)", lpPct)
+                            pool.powerText.Color = colors.pocket
+                        else
+                            pool.powerText.Text = string.format("PWR %d%% (REC %d%%)", lpPct, recPct)
+                            pool.powerText.Color = Color3.fromRGB(0, 235, 255)
+                        end
                     else
                         pool.powerText.Text = string.format("REC %d%%", recPct)
                         pool.powerText.Color = pocketed and colors.pocket or Color3.fromRGB(0, 235, 255)
@@ -1003,16 +1294,65 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                 end
             end
         end
+    elseif showCueStop and livePwr then
+        local vLaunch = powerToSpeed(livePwr)
+        local rem = rollOutInches(vLaunch)
+        local dcx, dcy = cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH
+        local ddx, ddy = dx, dy
+        local stopX, stopY = dcx, dcy
+        local scratch = false
+        for _ = 0, maxBounces do
+            local dType, dhx, dhy, dnx, dny, _, _, segIn = raycastGeom(geom, dcx, dcy, ddx, ddy, balls, "CueBall", true)
+            if rem <= segIn then
+                stopX = dcx + ddx * rem
+                stopY = dcy + ddy * rem
+                break
+            else
+                rem = rem - segIn
+                stopX, stopY = dhx, dhy
+                if dType == "pocket" then
+                    scratch = true
+                    break
+                elseif dType == "rail" then
+                    rem = rem * 0.62
+                    local rdot = ddx * dnx + ddy * dny
+                    ddx = ddx - 2 * rdot * dnx
+                    ddy = ddy - 2 * rdot * dny
+                    dcx = dhx + dnx * 0.02
+                    dcy = dhy + dny * 0.02
+                else
+                    break
+                end
+            end
+        end
+        local ss, sv = WorldToScreen(toWorldY(stopX, stopY))
+        if sv then
+            local sCol = scratch and colors.invalid or mainColor
+            if useOutline then
+                pool.stopOut.Position = ss
+                pool.stopOut.Visible = true
+            end
+            pool.stopCircle.Position = ss
+            pool.stopCircle.Color = sCol
+            pool.stopCircle.Visible = true
+            pool.stopInner.Position = ss
+            pool.stopInner.Color = sCol
+            pool.stopInner.Visible = true
+            pool.stopText.Position = Vector2.new(ss.X, ss.Y - 18)
+            pool.stopText.Color = sCol
+            pool.stopText.Text = scratch and "SCRATCH!" or "CUE STOP"
+            pool.stopText.Visible = true
+        end
     end
 
     if showFinder and not pocketed then
         local targetB = hitBallInfo
-        local px, pz, gx, gz
+        local px, py, gx, gy
         if targetB then
-            px, pz, gx, gz = findBestPocketForBall(cbLocal.X, cbLocal.Z, targetB, balls, ballR, halfL, halfW)
+            px, py, gx, gy = findBestPocketForBall(geom, cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH, targetB, balls)
         else
             for _, b in ipairs(balls) do
-                px, pz, gx, gz = findBestPocketForBall(cbLocal.X, cbLocal.Z, b, balls, ballR, halfL, halfW)
+                px, py, gx, gy = findBestPocketForBall(geom, cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH, b, balls)
                 if px then
                     targetB = b
                     break
@@ -1020,9 +1360,9 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
             end
         end
         if targetB and px and gx then
-            local bWorld = toWorldY(targetB.lx, targetB.lz)
-            local pWorld = toWorldY(px, pz)
-            local gWorld = toWorldY(gx, gz)
+            local bWorld = toWorldY(targetB.ix, targetB.iy)
+            local pWorld = toWorldY(px, py)
+            local gWorld = toWorldY(gx, gy)
             drawWorldSegment(pool.assistLineOut, pool.assistLine, bWorld, pWorld, colors.assist, 1.8, 0.85, useOutline)
             drawWorldSegment(pool.assistCueOut, pool.assistCue, cueBall.Position, gWorld, colors.assist, 1.6, 0.70, useOutline)
             local gs, gv = WorldToScreen(gWorld)
