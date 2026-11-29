@@ -6,6 +6,8 @@ if _G.INF_LINE_CLEANUP then
     pcall(_G.INF_LINE_CLEANUP)
     _G.INF_LINE_CLEANUP = nil
 end
+_G.INF_LINE_VER = (_G.INF_LINE_VER or 0) + 1
+local SCRIPT_VER = _G.INF_LINE_VER
 pcall(function() UI.RemoveTab("Linha Infinita") end)
 pcall(function() UI.RemoveTab("8ball hub") end)
 
@@ -13,6 +15,7 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 local Mouse = LocalPlayer and LocalPlayer:GetMouse()
@@ -389,7 +392,8 @@ local CONFIG_IDS = {
     "inf_enabled", "inf_ghost", "inf_obj_line", "inf_cue_deflect",
     "inf_cue_stop", "inf_pocket_check", "inf_block_invalid",
     "inf_power_hint", "inf_pocket_finder", "inf_hud", "inf_outline",
-    "inf_bounces", "inf_obj_bounces_v2", "inf_thickness", "inf_opacity", "inf_style"
+    "inf_bounces", "inf_obj_bounces_v2", "inf_thickness", "inf_opacity", "inf_style",
+    "inf_auto_play", "inf_auto_join"
 }
 
 local function SaveConfig()
@@ -489,6 +493,12 @@ UI.AddTab("8ball hub", function(tab)
     right:SliderFloat("inf_thickness", "Line Thickness", 1.5, 6.0, 2.8, "%.1f")
     right:SliderFloat("inf_opacity", "Opacity", 0.3, 1.0, 1.0, "%.2f")
     right:Combo("inf_style", "Line Style", { "Solid", "Dashed" }, 0)
+
+    local rightAuto = tab:Section("Automation", "Right")
+    rightAuto:Toggle("inf_auto_play", "Auto Play", false)
+    rightAuto:Tip("Automatically aims at legal balls, sets shot power, and shoots.")
+    rightAuto:Toggle("inf_auto_join", "Auto Join (1v1)", false)
+    rightAuto:Tip("Joins an open 1v1 pad automatically or waits for an opponent.")
 
     local rightCfg = tab:Section("Profiles", "Right")
     rightCfg:Button("Save Config", function() SaveConfig() end)
@@ -782,6 +792,71 @@ local function isShotInvalid()
     return false
 end
 
+local function computeRecommendedPower(cosT, cueTravelIn, cueBounces, objTravelIn, objBounces, pocketed, entrySpeed)
+    local aRoll = ROLL_FRICTION * GRAVITY_IN
+    local targetEntry = entrySpeed or (pocketed and 24.0 or 14.0)
+    local vObjRollReq = math.sqrt(targetEntry * targetEntry + 2 * aRoll * objTravelIn)
+    local railLossObj = (0.78 ^ objBounces)
+    local railLossCue = (0.78 ^ cueBounces)
+    local vObjInitialReq = vObjRollReq / ((5 / 7) * railLossObj)
+    local vCueAtHitReq = vObjInitialReq / (0.975 * cosT)
+    local vCueStartRollReq = math.sqrt(vCueAtHitReq * vCueAtHitReq + 2 * aRoll * cueTravelIn)
+    local vLaunchReq = vCueStartRollReq / ((5 / 7) * railLossCue)
+    local recPct = speedToPowerPct(vLaunchReq)
+    return recPct, railLossCue, railLossObj
+end
+
+local function checkDeflectScratch(geom, balls, hitName, hitGhostX, hitGhostY, curDx, curDy, ox, oy, vAtHit, cosT)
+    local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
+    local vDeflect0 = vAtHit * math.max(sinT, 0.08)
+    local rem = vAtHit > 1.0 and rollOutInches(vDeflect0) or 0
+    if rem <= 0.1 then return false end
+    local dot = curDx * ox + curDy * oy
+    local tx, ty = curDx - dot * ox, curDy - dot * oy
+    local tLen = math.sqrt(tx * tx + ty * ty)
+    if tLen <= 0.02 then
+        if cosT > 0.96 and vAtHit > 35 then
+            local fRem = rollOutInches(vAtHit * 0.25)
+            local fType = raycastGeom(geom, hitGhostX, hitGhostY, curDx, curDy, balls, hitName, true)
+            if fType == "pocket" and fRem > 4 then
+                return true
+            end
+        end
+        return false
+    end
+    local dcx, dcy = hitGhostX, hitGhostY
+    local ddx, ddy = tx / tLen, ty / tLen
+    for _ = 0, 4 do
+        local dType, dhx, dhy, dnx, dny, _, _, segIn = raycastGeom(geom, dcx, dcy, ddx, ddy, balls, hitName, true)
+        if rem <= segIn then
+            return false
+        end
+        rem = rem - segIn
+        if dType == "pocket" then
+            return true
+        elseif dType == "rail" then
+            rem = rem * 0.62
+            local rdot = ddx * dnx + ddy * dny
+            ddx = ddx - 2 * rdot * dnx
+            ddy = ddy - 2 * rdot * dny
+            dcx = dhx + dnx * 0.02
+            dcy = dhy + dny * 0.02
+        else
+            return false
+        end
+    end
+    return false
+end
+
+local function getCueStickInfo()
+    local cv = Workspace:FindFirstChild("ClientVisuals")
+    local cs = cv and cv:FindFirstChild("CueStick")
+    if not cs then return nil, false, false end
+    local visible = cs:GetAttribute("Visible") == true
+    local inMatch = cs:GetAttribute("InMatch") == true
+    return cs, visible, inMatch
+end
+
 local function findActiveTableAndBalls()
     local cv = Workspace:FindFirstChild("ClientVisuals")
     local tables = Workspace:FindFirstChild("Tables")
@@ -823,6 +898,83 @@ local function findActiveTableAndBalls()
     if not cloth or not cloth:IsA("BasePart") then return nil end
 
     return bestTable, cloth, bestFolder, bestCueBall, cuePart
+end
+
+local function collectTableState(cloth, ballsFolder, cueBall, cuePart)
+    local clothCF = cloth.CFrame
+    local measuredL = (cloth.Size.X - 0.58) / STUDS_PER_INCH
+    local measuredW = (cloth.Size.Z - 0.60) / STUDS_PER_INCH
+    local halfL = (measuredL > 60 and measuredL < 120) and (measuredL * 0.5) or 50.0
+    local halfW = (measuredW > 30 and measuredW < 70) and (measuredW * 0.5) or 25.0
+    local geom = buildTableGeometry(halfL, halfW)
+
+    local ballY = cueBall.Position.Y
+    local balls = {}
+    local maxChildId = 0
+
+    for _, b in ipairs(ballsFolder:GetChildren()) do
+        if b:IsA("BasePart") and b.Name ~= "CueBall" and not string.find(b.Name, "Shadow") then
+            local bid = tonumber(b.Name:match("^Ball(%d+)$"))
+            if bid and bid > maxChildId then
+                maxChildId = bid
+            end
+            if math.abs(b.Position.Y - ballY) < 0.25 then
+                local lp = clothCF:PointToObjectSpace(b.Position)
+                local ix, iy = lp.X / STUDS_PER_INCH, lp.Z / STUDS_PER_INCH
+                if math.abs(ix) <= halfL + 4.5 and math.abs(iy) <= halfW + 4.5 then
+                    table.insert(balls, { name = b.Name, id = bid, ix = ix, iy = iy, part = b })
+                end
+            end
+        end
+    end
+
+    local isNineBall = maxChildId > 0 and maxChildId <= 9
+
+    local toBallVec = Vector3.new(cueBall.Position.X - cuePart.Position.X, 0, cueBall.Position.Z - cuePart.Position.Z)
+    local toBallLen = math.sqrt(toBallVec.X * toBallVec.X + toBallVec.Z * toBallVec.Z)
+    if toBallLen < 0.01 then return nil end
+    local tbX, tbZ = toBallVec.X / toBallLen, toBallVec.Z / toBallLen
+
+    local look = cuePart.CFrame.LookVector
+    local lookLen = math.sqrt(look.X * look.X + look.Z * look.Z)
+    local ax, az = tbX, tbZ
+    if lookLen > 0.1 then
+        local lx, lz = look.X / lookLen, look.Z / lookLen
+        local dotFwd = lx * tbX + lz * tbZ
+        if -dotFwd > 0.75 then
+            ax, az = -lx, -lz
+        elseif dotFwd > 0.75 then
+            ax, az = lx, lz
+        end
+    end
+    local aimWorld = Vector3.new(ax, 0, az)
+
+    local cbLocal = clothCF:PointToObjectSpace(cueBall.Position)
+    local dirLocal = clothCF:VectorToObjectSpace(aimWorld)
+    local dx, dy = dirLocal.X, dirLocal.Z
+    local dLen = math.sqrt(dx * dx + dy * dy)
+    if dLen < 1e-6 then return nil end
+    dx, dy = dx / dLen, dy / dLen
+
+    local function toWorldY(ix, iy)
+        local w = clothCF:PointToWorldSpace(Vector3.new(ix * STUDS_PER_INCH, 0, iy * STUDS_PER_INCH))
+        return Vector3.new(w.X, ballY, w.Z)
+    end
+
+    return {
+        clothCF = clothCF,
+        halfL = halfL,
+        halfW = halfW,
+        geom = geom,
+        ballY = ballY,
+        balls = balls,
+        isNineBall = isNineBall,
+        cx = cbLocal.X / STUDS_PER_INCH,
+        cy = cbLocal.Z / STUDS_PER_INCH,
+        dx = dx,
+        dy = dy,
+        toWorldY = toWorldY
+    }
 end
 
 local function clipAndProject(p1, p2)
@@ -929,58 +1081,15 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local showPocket = UI.GetValue("inf_pocket_check")
     local styleIdx = UI.GetValue("inf_style") or 0
 
-    local clothCF = cloth.CFrame
-    local measuredL = (cloth.Size.X - 0.58) / STUDS_PER_INCH
-    local measuredW = (cloth.Size.Z - 0.60) / STUDS_PER_INCH
-    local halfL = (measuredL > 60 and measuredL < 120) and (measuredL * 0.5) or 50.0
-    local halfW = (measuredW > 30 and measuredW < 70) and (measuredW * 0.5) or 25.0
-    local geom = buildTableGeometry(halfL, halfW)
+    local st = collectTableState(cloth, ballsFolder, cueBall, cuePart)
+    if not st then hideAllDrawings() return end
 
-    local ballY = cueBall.Position.Y
-
-    local balls = {}
-    for _, b in ipairs(ballsFolder:GetChildren()) do
-        if b:IsA("BasePart") and b.Name ~= "CueBall" then
-            if math.abs(b.Position.Y - ballY) < 0.25 then
-                local lp = clothCF:PointToObjectSpace(b.Position)
-                local ix, iy = lp.X / STUDS_PER_INCH, lp.Z / STUDS_PER_INCH
-                if math.abs(ix) <= halfL + 4.5 and math.abs(iy) <= halfW + 4.5 then
-                    table.insert(balls, { name = b.Name, ix = ix, iy = iy, part = b })
-                end
-            end
-        end
-    end
-
-    local toBallVec = Vector3.new(cueBall.Position.X - cuePart.Position.X, 0, cueBall.Position.Z - cuePart.Position.Z)
-    local toBallLen = math.sqrt(toBallVec.X * toBallVec.X + toBallVec.Z * toBallVec.Z)
-    if toBallLen < 0.01 then hideAllDrawings() return end
-    local tbX, tbZ = toBallVec.X / toBallLen, toBallVec.Z / toBallLen
-
-    local look = cuePart.CFrame.LookVector
-    local lookLen = math.sqrt(look.X * look.X + look.Z * look.Z)
-    local ax, az = tbX, tbZ
-    if lookLen > 0.1 then
-        local lx, lz = look.X / lookLen, look.Z / lookLen
-        local dotFwd = lx * tbX + lz * tbZ
-        if -dotFwd > 0.75 then
-            ax, az = -lx, -lz
-        elseif dotFwd > 0.75 then
-            ax, az = lx, lz
-        end
-    end
-    local aimWorld = Vector3.new(ax, 0, az)
-
-    local cbLocal = clothCF:PointToObjectSpace(cueBall.Position)
-    local dirLocal = clothCF:VectorToObjectSpace(aimWorld)
-    local dx, dy = dirLocal.X, dirLocal.Z
-    local dLen = math.sqrt(dx * dx + dy * dy)
-    if dLen < 1e-6 then hideAllDrawings() return end
-    dx, dy = dx / dLen, dy / dLen
-
-    local function toWorldY(ix, iy)
-        local w = clothCF:PointToWorldSpace(Vector3.new(ix * STUDS_PER_INCH, 0, iy * STUDS_PER_INCH))
-        return Vector3.new(w.X, ballY, w.Z)
-    end
+    local halfL, halfW = st.halfL, st.halfW
+    local geom = st.geom
+    local balls = st.balls
+    local dx, dy = st.dx, st.dy
+    local toWorldY = st.toWorldY
+    local stCx, stCy = st.cx, st.cy
 
     hideAllDrawings()
 
@@ -988,7 +1097,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local livePwr = getLivePower()
 
     local mainIdx = 0
-    local cx, cy = cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH
+    local cx, cy = stCx, stCy
     local curDx, curDy = dx, dy
     local cueTravelIn = 0
     local cueBounces = 0
@@ -1132,16 +1241,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
             end
 
             local cosT = math.clamp(curDx * ox + curDy * oy, 0.15, 1.0)
-            local aRoll = ROLL_FRICTION * GRAVITY_IN
-            local entrySpeedRoll = pocketed and 24.0 or 14.0
-            local vObjRollReq = math.sqrt(entrySpeedRoll * entrySpeedRoll + 2 * aRoll * objTravelIn)
-            local railLossObj = (0.78 ^ objBounces)
-            local railLossCue = (0.78 ^ cueBounces)
-            local vObjInitialReq = vObjRollReq / ((5 / 7) * railLossObj)
-            local vCueAtHitReq = vObjInitialReq / (0.975 * cosT)
-            local vCueStartRollReq = math.sqrt(vCueAtHitReq * vCueAtHitReq + 2 * aRoll * cueTravelIn)
-            local vLaunchReq = vCueStartRollReq / ((5 / 7) * railLossCue)
-            local recPct = speedToPowerPct(vLaunchReq)
+            local recPct, railLossCue, railLossObj = computeRecommendedPower(cosT, cueTravelIn, cueBounces, objTravelIn, objBounces, pocketed)
 
             local activePwr = livePwr or (recPct / 100)
             local vLaunch = powerToSpeed(activePwr)
@@ -1159,7 +1259,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
 
             if not cueReachesBall and showCueStop and livePwr then
                 local rem = rollOutInches(vLaunch)
-                local scx, scy = cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH
+                local scx, scy = stCx, stCy
                 local sdx, sdy = dx, dy
                 local stopX, stopY = scx, scy
                 for _ = 0, maxBounces do
@@ -1297,7 +1397,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     elseif showCueStop and livePwr then
         local vLaunch = powerToSpeed(livePwr)
         local rem = rollOutInches(vLaunch)
-        local dcx, dcy = cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH
+        local dcx, dcy = stCx, stCy
         local ddx, ddy = dx, dy
         local stopX, stopY = dcx, dcy
         local scratch = false
@@ -1349,10 +1449,10 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
         local targetB = hitBallInfo
         local px, py, gx, gy
         if targetB then
-            px, py, gx, gy = findBestPocketForBall(geom, cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH, targetB, balls)
+            px, py, gx, gy = findBestPocketForBall(geom, stCx, stCy, targetB, balls)
         else
             for _, b in ipairs(balls) do
-                px, py, gx, gy = findBestPocketForBall(geom, cbLocal.X / STUDS_PER_INCH, cbLocal.Z / STUDS_PER_INCH, b, balls)
+                px, py, gx, gy = findBestPocketForBall(geom, stCx, stCy, b, balls)
                 if px then
                     targetB = b
                     break
@@ -1411,6 +1511,896 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
         end
     else
         setHudVisible(false)
+    end
+end)
+
+local function getViewportSize()
+    local cam = Workspace.CurrentCamera
+    if cam and cam.ViewportSize and cam.ViewportSize.X > 100 then
+        return cam.ViewportSize
+    end
+    return Vector2.new(1920, 1080)
+end
+
+local function getClockSeconds()
+    if not LocalPlayer then return 0 end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local hud = pg and pg:FindFirstChild("PoolHud")
+    local mh = hud and hud:FindFirstChild("MultiplayerHUD")
+    local tb = mh and mh:FindFirstChild("TopBar")
+    local clk = tb and tb:FindFirstChild("Clock")
+    local tm = clk and clk:FindFirstChild("Timer")
+    if tm and tm:IsA("TextLabel") then
+        return tonumber(tm.Text) or 0
+    end
+    return 0
+end
+
+local function readLocalTeamGroupHint()
+    if not LocalPlayer then return nil end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local hud = pg and pg:FindFirstChild("PoolHud")
+    local mh = hud and hud:FindFirstChild("MultiplayerHUD")
+    local tb = mh and mh:FindFirstChild("TopBar")
+    local lt = tb and tb:FindFirstChild("LocalTeam")
+    if not lt then return nil end
+    local ltPos = lt.AbsolutePosition
+    if not ltPos then return nil end
+    local hasHigh, countSlots = false, 0
+    for _, c in ipairs(lt:GetChildren()) do
+        if c.Name == "BallSlot" and c.AbsolutePosition and c.AbsolutePosition.X > ltPos.X + 20 then
+            local ball = c:FindFirstChild("Ball")
+            local disc = ball and ball:FindFirstChild("NumberDisc")
+            local num = disc and disc:FindFirstChild("Number")
+            if num and num:IsA("TextLabel") then
+                local n = tonumber(num.Text)
+                if n then
+                    countSlots = countSlots + 1
+                    if n >= 9 and n <= 15 then
+                        hasHigh = true
+                    end
+                end
+            end
+        end
+    end
+    if hasHigh then return "stripes" end
+    if countSlots == 7 then return "solids" end
+    return nil
+end
+
+local function buildCandidateList(st, rejectedIds, rejectedGroup, preferredGroup)
+    if st.isNineBall then
+        local lowId, lowBall = 1e9, nil
+        for _, b in ipairs(st.balls) do
+            if b.id and b.id < lowId then
+                lowId = b.id
+                lowBall = b
+            end
+        end
+        if lowBall and not rejectedIds[lowBall.id] then
+            return { lowBall }, nil
+        end
+        return {}, nil
+    end
+
+    local solids, stripes = {}, {}
+    local eightBall = nil
+    for _, b in ipairs(st.balls) do
+        if b.id and not rejectedIds[b.id] then
+            if b.id >= 1 and b.id <= 7 then
+                table.insert(solids, b)
+            elseif b.id >= 9 and b.id <= 15 then
+                table.insert(stripes, b)
+            elseif b.id == 8 then
+                eightBall = b
+            end
+        end
+    end
+
+    local hint = preferredGroup or readLocalTeamGroupHint()
+    if rejectedGroup == "solids" then
+        hint = "stripes"
+    elseif rejectedGroup == "stripes" then
+        hint = "solids"
+    end
+
+    local eightEligible = (#solids == 0 and #stripes == 0)
+        or (hint == "solids" and #solids == 0)
+        or (hint == "stripes" and #stripes == 0)
+
+    local list = {}
+    if eightEligible and eightBall then
+        table.insert(list, eightBall)
+    end
+    if hint == "solids" then
+        for _, b in ipairs(solids) do table.insert(list, b) end
+        if rejectedGroup ~= "stripes" then
+            for _, b in ipairs(stripes) do table.insert(list, b) end
+        end
+    elseif hint == "stripes" then
+        for _, b in ipairs(stripes) do table.insert(list, b) end
+        if rejectedGroup ~= "solids" then
+            for _, b in ipairs(solids) do table.insert(list, b) end
+        end
+    else
+        if rejectedGroup ~= "solids" then
+            for _, b in ipairs(solids) do table.insert(list, b) end
+        end
+        if rejectedGroup ~= "stripes" then
+            for _, b in ipairs(stripes) do table.insert(list, b) end
+        end
+    end
+    return list, hint
+end
+
+local function isInsideTableClear(st, gx, gy)
+    return math.abs(gx) < st.halfL - BALL_RADIUS_IN - 0.1
+        and math.abs(gy) < st.halfW - BALL_RADIUS_IN - 0.1
+end
+
+local function computeDirectCandidate(st, b, p, groupBonus)
+    local ox = p.x - b.ix
+    local oy = p.y - b.iy
+    local oDist = math.sqrt(ox * ox + oy * oy)
+    if oDist < 0.6 then return nil end
+    local odx, ody = ox / oDist, oy / oDist
+
+    local hType, hx, hy, _, _, _, cert = raycastGeom(st.geom, b.ix, b.iy, odx, ody, st.balls, b.name, true)
+    if hType ~= "pocket" or math.abs(hx - p.x) >= 2.8 or math.abs(hy - p.y) >= 2.8 then
+        return nil
+    end
+
+    local gx = b.ix - odx * (BALL_RADIUS_IN * 2)
+    local gy = b.iy - ody * (BALL_RADIUS_IN * 2)
+    if not isInsideTableClear(st, gx, gy) then
+        return nil
+    end
+
+    local cx, cy = gx - st.cx, gy - st.cy
+    local cDist = math.sqrt(cx * cx + cy * cy)
+    if cDist < 0.35 then return nil end
+    local cdx, cdy = cx / cDist, cy / cDist
+
+    local cosT = cdx * odx + cdy * ody
+    if cosT < 0.22 then return nil end
+
+    local chType, chx, chy, _, _, chBall = raycastGeom(st.geom, st.cx, st.cy, cdx, cdy, st.balls, "CueBall", true)
+    if chType ~= "ball" or not chBall or chBall.name ~= b.name then
+        return nil
+    end
+    local gErrSq = (chx - gx) * (chx - gx) + (chy - gy) * (chy - gy)
+    if gErrSq > 0.25 then
+        return nil
+    end
+
+    local recPct, railLossCue = computeRecommendedPower(cosT, cDist, 0, oDist, 0, true, 26.0)
+    local pwr = math.clamp(recPct / 100, 0.16, 0.92)
+    local vAtHit = speedAfterInches(powerToSpeed(pwr) * railLossCue, cDist)
+    local scratch = checkDeflectScratch(st.geom, st.balls, b.name, gx, gy, cdx, cdy, odx, ody, vAtHit, cosT)
+
+    if scratch then
+        local slowPct = computeRecommendedPower(cosT, cDist, 0, oDist, 0, true, 16.0)
+        local slowPwr = math.clamp(slowPct / 100, 0.13, 0.84)
+        local vAtHitSlow = speedAfterInches(powerToSpeed(slowPwr) * railLossCue, cDist)
+        if vAtHitSlow > 5.0 and not checkDeflectScratch(st.geom, st.balls, b.name, gx, gy, cdx, cdy, odx, ody, vAtHitSlow, cosT) then
+            pwr = slowPwr
+            scratch = false
+        end
+    end
+
+    local score = cosT * 24 + (cert and 10 or 0) - (cDist + oDist) * 0.08 + groupBonus - (scratch and 600 or 0)
+    return {
+        dirX = cdx,
+        dirY = cdy,
+        power = pwr,
+        ballId = b.id,
+        pocketX = p.x,
+        pocketY = p.y,
+        scratch = scratch,
+        score = score,
+        gx = gx,
+        gy = gy,
+        odx = odx,
+        ody = ody
+    }
+end
+
+local function computeBankCandidate(st, b, p, groupBonus)
+    local rx = st.halfL - BALL_RADIUS_IN
+    local ry = st.halfW - BALL_RADIUS_IN
+    local mirrors = {
+        { x = 2 * rx - p.x, y = p.y },
+        { x = -2 * rx - p.x, y = p.y },
+        { x = p.x, y = 2 * ry - p.y },
+        { x = p.x, y = -2 * ry - p.y }
+    }
+    local best = nil
+    for _, mp in ipairs(mirrors) do
+        local ox, oy = mp.x - b.ix, mp.y - b.iy
+        local oLen = math.sqrt(ox * ox + oy * oy)
+        if oLen > 2.0 then
+            local odx, ody = ox / oLen, oy / oLen
+            local h1, hx1, hy1, nx1, ny1, _, _, seg1 = raycastGeom(st.geom, b.ix, b.iy, odx, ody, st.balls, b.name, true)
+            if h1 == "rail" then
+                local rdot = odx * nx1 + ody * ny1
+                local rdx = odx - 2 * rdot * nx1
+                local rdy = ody - 2 * rdot * ny1
+                local h2, hx2, hy2, _, _, _, cert2, seg2 = raycastGeom(st.geom, hx1 + nx1 * 0.02, hy1 + ny1 * 0.02, rdx, rdy, st.balls, b.name, true)
+                if h2 == "pocket" and math.abs(hx2 - p.x) < 2.8 and math.abs(hy2 - p.y) < 2.8 then
+                    local gx = b.ix - odx * (BALL_RADIUS_IN * 2)
+                    local gy = b.iy - ody * (BALL_RADIUS_IN * 2)
+                    if isInsideTableClear(st, gx, gy) then
+                        local cx, cy = gx - st.cx, gy - st.cy
+                        local cDist = math.sqrt(cx * cx + cy * cy)
+                        if cDist >= 0.35 then
+                            local cdx, cdy = cx / cDist, cy / cDist
+                            local cosT = cdx * odx + cdy * ody
+                            if cosT >= 0.32 then
+                                local chType, chx, chy, _, _, chBall = raycastGeom(st.geom, st.cx, st.cy, cdx, cdy, st.balls, "CueBall", true)
+                                if chType == "ball" and chBall and chBall.name == b.name and ((chx - gx) ^ 2 + (chy - gy) ^ 2 <= 0.25) then
+                                    local objTravel = seg1 + seg2
+                                    local recPct, railLossCue = computeRecommendedPower(cosT, cDist, 0, objTravel, 1, true, 24.0)
+                                    local pwr = math.clamp(recPct / 100, 0.22, 0.94)
+                                    local vAtHit = speedAfterInches(powerToSpeed(pwr) * railLossCue, cDist)
+                                    local scratch = checkDeflectScratch(st.geom, st.balls, b.name, gx, gy, cdx, cdy, odx, ody, vAtHit, cosT)
+                                    local score = cosT * 14 + (cert2 and 5 or 0) - (cDist + objTravel) * 0.06 + groupBonus - (scratch and 600 or 0)
+                                    if not best or score > best.score then
+                                        best = {
+                                            dirX = cdx,
+                                            dirY = cdy,
+                                            power = pwr,
+                                            ballId = b.id,
+                                            pocketX = p.x,
+                                            pocketY = p.y,
+                                            scratch = scratch,
+                                            score = score
+                                        }
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function pickAutoShot(st, rejectedIds, rejectedGroup, preferredGroup, isBreak)
+    local candidates, hint = buildCandidateList(st, rejectedIds, rejectedGroup, preferredGroup)
+    if #candidates == 0 then return nil, nil end
+
+    if isBreak then
+        local apex = nil
+        local bestX = 1e9
+        for _, b in ipairs(candidates) do
+            if b.id == 1 then
+                apex = b
+                break
+            elseif b.ix > 0 and b.ix < bestX then
+                bestX = b.ix
+                apex = b
+            end
+        end
+        apex = apex or candidates[1]
+        local vx, vy = apex.ix - st.cx, apex.iy - st.cy
+        local vLen = math.sqrt(vx * vx + vy * vy)
+        if vLen > 0.5 then
+            return {
+                dirX = vx / vLen,
+                dirY = vy / vLen,
+                power = 0.96,
+                ballId = apex.id,
+                scratch = false,
+                score = 100
+            }, false
+        end
+    end
+
+    local bestClean, bestScratch = nil, nil
+    for _, b in ipairs(candidates) do
+        local bonus = 0
+        if hint == "solids" and b.id >= 1 and b.id <= 7 then
+            bonus = 8
+        elseif hint == "stripes" and b.id >= 9 and b.id <= 15 then
+            bonus = 8
+        end
+        for _, p in ipairs(st.geom.pockets) do
+            local cand = computeDirectCandidate(st, b, p, bonus)
+            if cand then
+                if not cand.scratch then
+                    if not bestClean or cand.score > bestClean.score then
+                        bestClean = cand
+                    end
+                else
+                    if not bestScratch or cand.score > bestScratch.score then
+                        bestScratch = cand
+                    end
+                end
+            end
+        end
+    end
+    if bestClean then return bestClean, false end
+
+    local bestBank = nil
+    for _, b in ipairs(candidates) do
+        local bonus = 0
+        if hint == "solids" and b.id >= 1 and b.id <= 7 then
+            bonus = 8
+        elseif hint == "stripes" and b.id >= 9 and b.id <= 15 then
+            bonus = 8
+        end
+        for _, p in ipairs(st.geom.pockets) do
+            local bc = computeBankCandidate(st, b, p, bonus)
+            if bc and not bc.scratch then
+                if not bestBank or bc.score > bestBank.score then
+                    bestBank = bc
+                end
+            end
+        end
+    end
+    if bestBank then return bestBank, false end
+
+    return bestScratch, true
+end
+
+local function pickFallbackShot(st, rejectedIds, rejectedGroup, preferredGroup)
+    local candidates = buildCandidateList(st, rejectedIds, rejectedGroup, preferredGroup)
+    if #candidates == 0 then return nil end
+
+    local rx = st.halfL - BALL_RADIUS_IN
+    local ry = st.halfW - BALL_RADIUS_IN
+    for _, b in ipairs(candidates) do
+        local mirrors = {
+            { x = 2 * rx - st.cx, y = st.cy },
+            { x = -2 * rx - st.cx, y = st.cy },
+            { x = st.cx, y = 2 * ry - st.cy },
+            { x = st.cx, y = -2 * ry - st.cy }
+        }
+        for _, mc in ipairs(mirrors) do
+            local kx, ky = b.ix - mc.x, b.iy - mc.y
+            local kLen = math.sqrt(kx * kx + ky * ky)
+            if kLen > 1.0 then
+                local kdx, kdy = kx / kLen, ky / kLen
+                local h1, hx1, hy1, nx1, ny1 = raycastGeom(st.geom, st.cx, st.cy, kdx, kdy, st.balls, "CueBall", true)
+                if h1 == "rail" then
+                    local rdot = kdx * nx1 + kdy * ny1
+                    local rdx = kdx - 2 * rdot * nx1
+                    local rdy = kdy - 2 * rdot * ny1
+                    local h2, _, _, _, _, hBall2 = raycastGeom(st.geom, hx1 + nx1 * 0.02, hy1 + ny1 * 0.02, rdx, rdy, st.balls, "CueBall", true)
+                    if h2 == "ball" and hBall2 and hBall2.name == b.name then
+                        return { dirX = kdx, dirY = kdy, power = 0.44, ballId = b.id }
+                    end
+                end
+            end
+        end
+    end
+
+    local bestDirect, bestDist = nil, 1e9
+    for _, b in ipairs(candidates) do
+        local vx, vy = b.ix - st.cx, b.iy - st.cy
+        local vLen = math.sqrt(vx * vx + vy * vy)
+        if vLen > 0.5 then
+            local vdx, vdy = vx / vLen, vy / vLen
+            local ht, _, _, _, _, hBall = raycastGeom(st.geom, st.cx, st.cy, vdx, vdy, st.balls, "CueBall", true)
+            if ht == "ball" and hBall and hBall.name == b.name and vLen < bestDist then
+                bestDist = vLen
+                bestDirect = { dirX = vdx, dirY = vdy, power = 0.34, ballId = b.id }
+            end
+        end
+    end
+    if bestDirect then return bestDirect end
+
+    local b = candidates[1]
+    local vx, vy = b.ix - st.cx, b.iy - st.cy
+    local vLen = math.sqrt(vx * vx + vy * vy)
+    if vLen > 0.1 then
+        return { dirX = vx / vLen, dirY = vy / vLen, power = 0.42, ballId = b.id }
+    end
+    return nil
+end
+
+local function tryPlacementMove(st, cueBall, candidates)
+    local bestScore, bestPx, bestPy = -1e9, nil, nil
+    for _, b in ipairs(candidates) do
+        for _, p in ipairs(st.geom.pockets) do
+            local ox, oy = p.x - b.ix, p.y - b.iy
+            local oDist = math.sqrt(ox * ox + oy * oy)
+            if oDist > 0.6 then
+                local odx, ody = ox / oDist, oy / oDist
+                local hType, hx, hy = raycastGeom(st.geom, b.ix, b.iy, odx, ody, st.balls, b.name, true)
+                if hType == "pocket" and math.abs(hx - p.x) < 2.8 and math.abs(hy - p.y) < 2.8 then
+                    local gx = b.ix - odx * (BALL_RADIUS_IN * 2)
+                    local gy = b.iy - ody * (BALL_RADIUS_IN * 2)
+                    if isInsideTableClear(st, gx, gy) then
+                        for _, gap in ipairs({ 9.0, 14.0, 20.0 }) do
+                            local px = gx - odx * gap
+                            local py = gy - ody * gap
+                            if math.abs(px) <= st.halfL - 2.3 and math.abs(py) <= st.halfW - 2.3 then
+                                local clear = true
+                                for _, other in ipairs(st.balls) do
+                                    local dxo, dyo = px - other.ix, py - other.iy
+                                    if dxo * dxo + dyo * dyo < (BALL_RADIUS_IN * 2.45) ^ 2 then
+                                        clear = false
+                                        break
+                                    end
+                                end
+                                if clear then
+                                    local chType, chx, chy, _, _, chBall = raycastGeom(st.geom, px, py, odx, ody, st.balls, "CueBall", true)
+                                    if chType == "ball" and chBall and chBall.name == b.name and ((chx - gx) ^ 2 + (chy - gy) ^ 2 <= 0.25) then
+                                        local sc = 20 - oDist * 0.08 - gap * 0.05
+                                        if sc > bestScore then
+                                            bestScore = sc
+                                            bestPx, bestPy = px, py
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if not bestPx then return false end
+
+    local cbS, cbV = WorldToScreen(cueBall.Position)
+    local dstW = st.toWorldY(bestPx, bestPy)
+    local dstS, dstV = WorldToScreen(dstW)
+    if not cbV or not dstV then return false end
+
+    local oldPos = cueBall.Position
+    local dxS, dyS = dstS.X - cbS.X, dstS.Y - cbS.Y
+    local sLen = math.sqrt(dxS * dxS + dyS * dyS)
+    if sLen < 4 then return false end
+
+    mousemoveabs(cbS.X, cbS.Y)
+    task.wait(0.03)
+    mouse1press()
+    task.wait(0.03)
+
+    local pStep = math.min(24, sLen)
+    mousemoverel(math.floor(dxS / sLen * pStep + 0.5), math.floor(dyS / sLen * pStep + 0.5))
+    task.wait(0.08)
+
+    local dPos = cueBall.Position - oldPos
+    if math.sqrt(dPos.X * dPos.X + dPos.Z * dPos.Z) < 0.035 then
+        pcall(mouse1release)
+        return false
+    end
+
+    for _ = 1, 10 do
+        if _G.INF_LINE_VER ~= SCRIPT_VER or UI.GetValue("inf_auto_play") ~= true or not isrbxactive() then
+            break
+        end
+        local curS, curV = WorldToScreen(cueBall.Position)
+        local remW = dstW - cueBall.Position
+        if math.sqrt(remW.X * remW.X + remW.Z * remW.Z) < 0.22 or not curV then
+            break
+        end
+        local dT = dstS
+        local sx, sy = dT.X - curS.X, dT.Y - curS.Y
+        local sl = math.sqrt(sx * sx + sy * sy)
+        if sl < 4 then break end
+        mousemoverel(math.clamp(math.floor(sx * 0.72 + 0.5), -60, 60), math.clamp(math.floor(sy * 0.72 + 0.5), -60, 60))
+        task.wait(0.04)
+    end
+
+    pcall(mouse1release)
+    task.wait(0.14)
+    return true
+end
+
+local function aimToDirection(cloth, ballsFolder, cueBall, cuePart, targetDx, targetDy)
+    local vp = getViewportSize()
+    local anchorX = math.floor(vp.X * 0.42)
+    local anchorY = math.floor(vp.Y * 0.56)
+    local curX = anchorX
+
+    mousemoveabs(anchorX, anchorY)
+    task.wait(0.03)
+    mouse1press()
+    task.wait(0.03)
+
+    local held = true
+    local aimSign = -1
+    local pxPerRad = 85.0
+    local kpScale = 0.72
+    local prevErr = nil
+    local lastStep = 0
+    local converged = false
+
+    for _ = 1, 36 do
+        if _G.INF_LINE_VER ~= SCRIPT_VER or UI.GetValue("inf_auto_play") ~= true or not isrbxactive() then
+            break
+        end
+        local _, cueVis = getCueStickInfo()
+        if not cueVis then break end
+
+        local st = collectTableState(cloth, ballsFolder, cueBall, cuePart)
+        if not st then break end
+
+        local cross = st.dx * targetDy - st.dy * targetDx
+        local dot = st.dx * targetDx + st.dy * targetDy
+        local err = math.atan2(cross, dot)
+
+        if math.abs(err) <= 0.0024 then
+            converged = true
+            break
+        end
+
+        if prevErr and math.abs(lastStep) >= 3 then
+            if math.abs(err) > math.abs(prevErr) + 0.005 and math.abs(prevErr) < 2.6 then
+                aimSign = -aimSign
+            end
+            if err * prevErr < 0 and math.abs(prevErr) < 0.14 then
+                kpScale = math.max(0.32, kpScale * 0.65)
+            end
+            local dErr = err - prevErr
+            while dErr > math.pi do dErr = dErr - 2 * math.pi end
+            while dErr < -math.pi do dErr = dErr + 2 * math.pi end
+            if math.abs(dErr) > 0.0015 and math.abs(err) < math.abs(prevErr) then
+                pxPerRad = math.clamp(math.abs(lastStep / dErr), 30.0, 320.0)
+            end
+        end
+
+        local mag = math.clamp(math.abs(err) * pxPerRad * kpScale, 1.0, 75.0)
+        local rawStep = (err >= 0 and 1 or -1) * aimSign * mag
+        local stepInt = rawStep >= 0 and math.max(1, math.floor(rawStep + 0.5)) or math.min(-1, math.ceil(rawStep - 0.5))
+
+        if curX + stepInt < 90 or curX + stepInt > vp.X - 210 then
+            if held then
+                pcall(mouse1release)
+                held = false
+            end
+            task.wait(0.02)
+            curX = anchorX
+            mousemoveabs(anchorX, anchorY)
+            task.wait(0.02)
+            mouse1press()
+            held = true
+            task.wait(0.02)
+        end
+
+        prevErr = err
+        lastStep = stepInt
+        curX = curX + stepInt
+        mousemoverel(stepInt, 0)
+        task.wait(0.026)
+    end
+
+    if held then
+        pcall(mouse1release)
+    end
+    task.wait(0.05)
+
+    local finalSt = collectTableState(cloth, ballsFolder, cueBall, cuePart)
+    if finalSt then
+        local ferr = math.abs(math.atan2(finalSt.dx * targetDy - finalSt.dy * targetDx, finalSt.dx * targetDx + finalSt.dy * targetDy))
+        return ferr <= 0.015 or converged
+    end
+    return converged
+end
+
+local function pullPowerBarAndShoot(targetPower)
+    if not LocalPlayer then return false end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local hud = pg and pg:FindFirstChild("PoolHud")
+    local pb = hud and hud:FindFirstChild("PowerBar")
+    local pos = pb and pb.AbsolutePosition
+    if not pos or pos.X <= 0 then return false end
+
+    local vp = getViewportSize()
+    local bx = math.clamp(math.floor(pos.X + 26), 10, vp.X - 10)
+    local by = math.clamp(math.floor(pos.Y + 34), 10, vp.Y - 60)
+    local tgt = math.clamp(targetPower, 0.08, 1.0)
+
+    mousemoveabs(bx, by)
+    task.wait(0.03)
+    mouse1press()
+    task.wait(0.04)
+
+    local held = true
+    local curY = by
+
+    for _ = 1, 100 do
+        if _G.INF_LINE_VER ~= SCRIPT_VER or UI.GetValue("inf_auto_play") ~= true or not isrbxactive() then
+            break
+        end
+        local _, cueVis = getCueStickInfo()
+        if not cueVis then break end
+
+        local live = getLivePower()
+        if live and live >= tgt - 0.014 and live <= tgt + 0.03 then
+            task.wait(0.03)
+            pcall(mouse1release)
+            held = false
+            return true
+        elseif live and live > tgt + 0.03 then
+            if curY > by + 4 then
+                curY = curY - 3
+                mousemoverel(0, -3)
+            else
+                task.wait(0.02)
+                pcall(mouse1release)
+                held = false
+                return true
+            end
+        else
+            local diff = tgt - (live or 0)
+            local stepY = diff > 0.25 and 16 or (diff > 0.08 and 8 or (diff > 0.025 and 3 or 1))
+            if curY + stepY < vp.Y - 10 then
+                curY = curY + stepY
+                mousemoverel(0, stepY)
+            else
+                task.wait(0.02)
+                pcall(mouse1release)
+                held = false
+                return true
+            end
+        end
+        task.wait(0.025)
+    end
+
+    if held then
+        pcall(mouse1release)
+    end
+    return true
+end
+
+task.spawn(function()
+    local lastInMatch = false
+    local lastCueVis = false
+    local lastBallCount = 0
+    local preferredGroup = nil
+    local rejectedGroup = nil
+    local rejectedIds = {}
+    local triedPlacement = false
+    local lastPocketCallTime = 0
+
+    while _G.INF_LINE_VER == SCRIPT_VER do
+        if UI.GetValue("inf_auto_play") ~= true then
+            lastCueVis = false
+            task.wait(0.25)
+        else
+            local _, cueVis, inMatch = getCueStickInfo()
+            if not inMatch then
+                lastInMatch = false
+                lastCueVis = false
+                preferredGroup = nil
+                rejectedGroup = nil
+                rejectedIds = {}
+                triedPlacement = false
+                lastBallCount = 0
+                task.wait(0.3)
+            elseif not isrbxactive() then
+                task.wait(0.25)
+            else
+                local tbl, cloth, ballsFolder, cueBall, cuePart = findActiveTableAndBalls()
+                if cueVis and tbl and cloth and ballsFolder and cueBall and cuePart then
+                    local st = collectTableState(cloth, ballsFolder, cueBall, cuePart)
+                    if st then
+                        local curCount = #st.balls
+                        if (not lastInMatch) or curCount > lastBallCount + 2 then
+                            preferredGroup = nil
+                            rejectedGroup = nil
+                            rejectedIds = {}
+                        end
+                        lastInMatch = true
+                        lastBallCount = curCount
+
+                        if not lastCueVis then
+                            rejectedIds = {}
+                            triedPlacement = false
+                        end
+                        lastCueVis = true
+
+                        local isBreak = (st.isNineBall and curCount >= 8 and st.cx < -st.halfL * 0.25)
+                            or (not st.isNineBall and curCount >= 14 and st.cx < -st.halfL * 0.25)
+
+                        local shot, needFallback = pickAutoShot(st, rejectedIds, rejectedGroup, preferredGroup, isBreak)
+
+                        if needFallback then
+                            if not triedPlacement and not isBreak then
+                                triedPlacement = true
+                                local candidates = buildCandidateList(st, rejectedIds, rejectedGroup, preferredGroup)
+                                if tryPlacementMove(st, cueBall, candidates) then
+                                    st = collectTableState(cloth, ballsFolder, cueBall, cuePart)
+                                    if st then
+                                        shot, needFallback = pickAutoShot(st, rejectedIds, rejectedGroup, preferredGroup, false)
+                                    end
+                                end
+                            end
+                            if needFallback and st then
+                                local fb = pickFallbackShot(st, rejectedIds, rejectedGroup, preferredGroup)
+                                if fb then
+                                    shot = fb
+                                end
+                            end
+                        end
+
+                        if shot then
+                            local aimed = aimToDirection(cloth, ballsFolder, cueBall, cuePart, shot.dirX, shot.dirY)
+                            if aimed and UI.GetValue("inf_auto_play") == true then
+                                task.wait(0.09)
+                                if isShotInvalid() then
+                                    if shot.ballId then
+                                        rejectedIds[shot.ballId] = true
+                                        if not st.isNineBall then
+                                            if shot.ballId >= 1 and shot.ballId <= 7 then
+                                                rejectedGroup = "solids"
+                                                preferredGroup = "stripes"
+                                            elseif shot.ballId >= 9 and shot.ballId <= 15 then
+                                                rejectedGroup = "stripes"
+                                                preferredGroup = "solids"
+                                            end
+                                        end
+                                    end
+                                else
+                                    if not st.isNineBall and not rejectedGroup and shot.ballId and shot.ballId ~= 8 then
+                                        if shot.ballId >= 1 and shot.ballId <= 7 then
+                                            preferredGroup = "solids"
+                                        elseif shot.ballId >= 9 and shot.ballId <= 15 then
+                                            preferredGroup = "stripes"
+                                        end
+                                    end
+                                    local _, stillCueVis = getCueStickInfo()
+                                    if stillCueVis and isrbxactive() and UI.GetValue("inf_auto_play") == true then
+                                        pullPowerBarAndShoot(shot.power)
+                                        local t0 = os.clock()
+                                        while _G.INF_LINE_VER == SCRIPT_VER and os.clock() - t0 < 2.5 do
+                                            local _, cv2 = getCueStickInfo()
+                                            if not cv2 then break end
+                                            task.wait(0.1)
+                                        end
+                                        lastCueVis = false
+                                        task.wait(0.4)
+                                    end
+                                end
+                            end
+                        else
+                            task.wait(0.2)
+                        end
+                    else
+                        task.wait(0.15)
+                    end
+                else
+                    lastCueVis = false
+                    if inMatch and not cueVis and tbl and cloth and ballsFolder and cueBall and cuePart then
+                        local clk = getClockSeconds()
+                        if clk > 0 and os.clock() - lastPocketCallTime > 2.0 then
+                            local st = collectTableState(cloth, ballsFolder, cueBall, cuePart)
+                            if st and not st.isNineBall then
+                                local cands = buildCandidateList(st, rejectedIds, rejectedGroup, preferredGroup)
+                                if #cands > 0 and cands[1].id == 8 then
+                                    local b8 = cands[1]
+                                    local px, py = findBestPocketForBall(st.geom, st.cx, st.cy, b8, st.balls)
+                                    if not px then
+                                        px, py = st.geom.pockets[1].x, st.geom.pockets[1].y
+                                    end
+                                    local ps, pv = WorldToScreen(st.toWorldY(px, py))
+                                    if pv and isrbxactive() then
+                                        lastPocketCallTime = os.clock()
+                                        mousemoveabs(math.floor(ps.X), math.floor(ps.Y))
+                                        task.wait(0.03)
+                                        mouse1click()
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    task.wait(0.12)
+                end
+            end
+        end
+    end
+end)
+
+task.spawn(function()
+    local function tryLeaveResultScreen()
+        if not LocalPlayer then return false end
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local hud = pg and pg:FindFirstChild("PoolHud")
+        local rs = hud and hud:FindFirstChild("ResultScreen")
+        if not rs then return false end
+        local children = rs:GetChildren()
+        if #children == 0 then return false end
+        local btn = nil
+        for _, d in ipairs(rs:GetDescendants()) do
+            if d:IsA("TextButton") and (d.Name == "Lobby" or d.Name == "Leave") then
+                btn = d
+                break
+            end
+        end
+        if not btn then return false end
+        task.wait(1.8)
+        if _G.INF_LINE_VER ~= SCRIPT_VER or UI.GetValue("inf_auto_join") ~= true then
+            return true
+        end
+        local net = ReplicatedStorage:FindFirstChild("Net")
+        local reqLeave = net and net:FindFirstChild("RequestLeave")
+        if reqLeave then
+            pcall(function() reqLeave:FireServer() end)
+        end
+        task.wait(0.3)
+        if btn.AbsolutePosition and btn.AbsolutePosition.X > 10 and isrbxactive() then
+            mousemoveabs(math.floor(btn.AbsolutePosition.X + 40), math.floor(btn.AbsolutePosition.Y + 18))
+            task.wait(0.03)
+            mouse1click()
+        end
+        task.wait(1.2)
+        return true
+    end
+
+    while _G.INF_LINE_VER == SCRIPT_VER do
+        if UI.GetValue("inf_auto_join") ~= true then
+            task.wait(0.4)
+        else
+            local _, _, inMatch = getCueStickInfo()
+            if inMatch then
+                if not tryLeaveResultScreen() then
+                    task.wait(0.6)
+                end
+            else
+                local char = LocalPlayer and LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local tz = Workspace:FindFirstChild("TableZones")
+                if hrp and tz then
+                    local hrpPos = hrp.Position
+                    local onPad = nil
+                    local waitPad = nil
+                    local waitDist = 1e9
+                    local emptyPad = nil
+                    local emptyDist = 1e9
+
+                    for _, pad in ipairs(tz:GetChildren()) do
+                        if pad:IsA("BasePart") and string.find(pad.Name, "QueuePad") then
+                            local teamSize = pad:GetAttribute("TeamSize")
+                            local cap = pad:GetAttribute("Capacity")
+                            local cnt = pad:GetAttribute("Count") or 0
+                            local full = pad:GetAttribute("Full") == true
+                            if teamSize == 1 and cap == 2 and not full then
+                                local pp = pad.Position
+                                local dx = hrpPos.X - pp.X
+                                local dz = hrpPos.Z - pp.Z
+                                local dy = math.abs(hrpPos.Y - pp.Y)
+                                local dist = math.sqrt(dx * dx + dz * dz)
+                                local isStandingHere = math.abs(dx) <= 5.0 and math.abs(dz) <= 10.5 and dy <= 5.5 and cnt >= 1
+                                if isStandingHere then
+                                    onPad = pad
+                                elseif cnt == 1 then
+                                    if dist < waitDist then
+                                        waitDist = dist
+                                        waitPad = pad
+                                    end
+                                elseif cnt == 0 then
+                                    if dist < emptyDist then
+                                        emptyDist = dist
+                                        emptyPad = pad
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    if waitPad then
+                        local wp = waitPad.Position
+                        pcall(function() hrp.CFrame = CFrame.new(wp.X, wp.Y + 3.2, wp.Z) end)
+                        task.wait(1.2)
+                    elseif not onPad and emptyPad then
+                        local ep = emptyPad.Position
+                        pcall(function() hrp.CFrame = CFrame.new(ep.X, ep.Y + 3.2, ep.Z) end)
+                        task.wait(1.2)
+                    else
+                        task.wait(0.75)
+                    end
+                else
+                    task.wait(0.5)
+                end
+            end
+        end
     end
 end)
 
