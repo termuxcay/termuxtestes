@@ -86,7 +86,7 @@ local function safeColor(c, fallback)
 end
 
 local MAX_MAIN_SEGS = 16
-local MAX_OBJ_SEGS = 8
+local MAX_OBJ_SEGS = 12
 local MAX_DEFLECT_SEGS = 6
 
 local hudX, hudY = 20, 20
@@ -356,7 +356,7 @@ local CONFIG_IDS = {
     "inf_enabled", "inf_ghost", "inf_obj_line", "inf_cue_deflect",
     "inf_cue_stop", "inf_pocket_check", "inf_block_invalid",
     "inf_power_hint", "inf_pocket_finder", "inf_hud", "inf_outline",
-    "inf_bounces", "inf_obj_bounces", "inf_thickness", "inf_opacity", "inf_style"
+    "inf_bounces", "inf_obj_bounces_v2", "inf_thickness", "inf_opacity", "inf_style"
 }
 
 local function SaveConfig()
@@ -452,7 +452,7 @@ UI.AddTab("8ball hub", function(tab)
 
     local right = tab:Section("Physics & Precision", "Right")
     right:SliderInt("inf_bounces", "Cue Ball Bounces", 0, 5, 2)
-    right:SliderInt("inf_obj_bounces", "Object Ball Bounces", 0, 3, 2)
+    right:SliderInt("inf_obj_bounces_v2", "Object Ball Bounces", 0, 5, 3)
     right:SliderFloat("inf_thickness", "Line Thickness", 1.5, 6.0, 2.8, "%.1f")
     right:SliderFloat("inf_opacity", "Opacity", 0.3, 1.0, 1.0, "%.2f")
     right:Combo("inf_style", "Line Style", { "Solid", "Dashed" }, 0)
@@ -727,7 +727,7 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
     local pocketColor = colors.pocket
 
     local maxBounces = UI.GetValue("inf_bounces") or 2
-    local maxObjBounces = UI.GetValue("inf_obj_bounces") or 2
+    local maxObjBounces = UI.GetValue("inf_obj_bounces_v2") or 3
     local showGhost = UI.GetValue("inf_ghost")
     local showObj = UI.GetValue("inf_obj_line")
     local showDeflect = UI.GetValue("inf_cue_deflect")
@@ -798,7 +798,8 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
         elseif hitType == "rail" then
             local dot = curDx * nx + curDz * nz
             curDx = curDx - 2 * dot * nx; curDz = curDz - 2 * dot * nz
-            cx, cz = hx + nx * 0.002, hz + nz * 0.002
+            cx = math.clamp(hx + nx * 0.004, -halfL + ballR + 0.001, halfL - ballR - 0.001)
+            cz = math.clamp(hz + nz * 0.004, -halfW + ballR + 0.001, halfW - ballR - 0.001)
         else
             break
         end
@@ -887,7 +888,8 @@ _G.INF_LINE_CONN = RunService.RenderStepped:Connect(function()
                         objBounces = objBounces + 1
                         local dot = odx * onx + odz * onz
                         odx = odx - 2 * dot * onx; odz = odz - 2 * dot * onz
-                        ocx, ocz = ohx + onx * 0.002, ohz + onz * 0.002
+                        ocx = math.clamp(ohx + onx * 0.004, -halfL + ballR + 0.001, halfL - ballR - 0.001)
+                        ocz = math.clamp(ohz + onz * 0.004, -halfW + ballR + 0.001, halfW - ballR - 0.001)
                     else
                         break
                     end
