@@ -153,6 +153,7 @@ local State = {
     preScopePos   = nil,
     wasAutoShot   = false,
     didMaxScope   = false,
+    wasAutoTp     = false,
     lastClickAt   = 0,
     lastEquipAt   = 0,
     lastSellAt    = 0,
@@ -233,10 +234,6 @@ end
 
 local function enterScopeLine()
     if not LocalPlayer then return false end
-    if LocalPlayer:GetAttribute("AfkTraining") == true then
-        fireRemote("AfkLeave")
-        task.wait(0.45)
-    end
     local hrp = getHRP()
     if hrp then
         local ok, p = pcall(function() return hrp.Position end)
@@ -244,7 +241,23 @@ local function enterScopeLine()
             State.preScopePos = p
         end
     end
-    return teleportTo(POS_SCOPELINE)
+
+    if LocalPlayer:GetAttribute("AfkTraining") == true then
+        fireRemote("AfkLeave")
+        task.wait(0.25)
+    end
+
+    -- Retry briefly so a delayed server AfkLeave teleport cannot pull the character back.
+    for _ = 1, 6 do
+        if not isAlive() then return false end
+        if LocalPlayer:GetAttribute("OnScopeLine") == true then
+            return true
+        end
+        teleportTo(POS_SCOPELINE)
+        task.wait(0.35)
+    end
+
+    return (LocalPlayer:GetAttribute("OnScopeLine") == true)
 end
 
 local function getMyFarmPos()
@@ -589,6 +602,12 @@ task.spawn(function()
         elseif not f8Down then
             State.f8Held = false
         end
+
+        local autoTp = UI.GetValue("autoshot_auto_tp")
+        if autoTp and not State.wasAutoTp and LocalPlayer and LocalPlayer:GetAttribute("OnScopeLine") ~= true then
+            enterScopeLine()
+        end
+        State.wasAutoTp = autoTp
 
         local autoOn = UI.GetValue("autoshot_on")
         if State.wasAutoShot and not autoOn then
@@ -975,6 +994,9 @@ UI.AddTab(TAB_NAME, function(tab)
         left:SliderFloat("autoshot_smooth", "Aim Smoothness", 0.20, 1.00, 0.70, "%.2f")
         left:SliderFloat("autoshot_lead", "Velocity Lead (s)", 0.00, 0.15, 0.055, "%.3f")
         left:SliderFloat("autoshot_delay", "Shot Cooldown (s)", 0.35, 3.0, 0.75, "%.2f")
+        left:Button("TP -> ScopeLine Now", function()
+            task.spawn(enterScopeLine)
+        end)
         left:Button("Exit ScopeLine Now [F8]", function()
             task.spawn(function()
                 if UI.GetValue("autoshot_on") then
