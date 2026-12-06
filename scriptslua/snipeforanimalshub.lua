@@ -282,7 +282,7 @@ local function teleportTo(pos)
     local hrp = getHRP()
     if not hrp then return false end
     return pcall(function()
-        hrp.CFrame = CFrame.new(pos)
+        hrp.CFrame = CFrame.new(pos.X, pos.Y, pos.Z)
         hrp.AssemblyLinearVelocity = Vector3.zero
     end)
 end
@@ -754,9 +754,16 @@ task.spawn(function()
                 local rem   = (tonumber(LocalPlayer:GetAttribute("AfkBoostUntil")) or 0) - os.time()
                 if (not smart) or rem < 5 then
                     if isHybridMode() then
+                        local before = tonumber(LocalPlayer:GetAttribute("AfkBoostUntil")) or 0
                         if fireRemote("AfkBoost") then
                             State.clickCount = State.clickCount + 1
-                            State.status = "AfkBoost Fired (Hybrid)"
+                            task.wait(0.25)
+                            local after = tonumber(LocalPlayer:GetAttribute("AfkBoostUntil")) or 0
+                            if after > before then
+                                State.status = "AfkBoost Fired (Hybrid)"
+                            else
+                                State.status = "Enable HybridMode in Matcha!"
+                            end
                         end
                     else
                         if isrbxactive() then
