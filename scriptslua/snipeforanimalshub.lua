@@ -1,4 +1,5 @@
--- C:/Users/Termux/SnipeForAnimalsHub_Matcha.lua
+-- Snipe For Animals Hub v2.0 (Matcha LuaVM - External & HybridMode)
+-- https://raw.githubusercontent.com/termuxcay/termuxtestes/main/scriptslua/snipeforanimalshub.lua
 
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -9,7 +10,8 @@ local LocalPlayer = Players.LocalPlayer
 local Camera      = workspace.CurrentCamera
 
 local TAB_NAME    = "Snipe For Animals Hub"
-local CONFIG_FILE = "snipe_for_animals_hub.json"
+local HUB_VERSION = "v2.0"
+local CONFIG_FILE = "snipe_for_animals_hub_v2.json"
 local VK_F6       = 0x75
 local VK_F7       = 0x76
 local VK_F8       = 0x77
@@ -118,47 +120,121 @@ local CREATURE_TIER = {
     GalaxyDragon = "Mystery", CometDragon = "Mystery",
 }
 
+local EXEC_MODES   = { "No HybridMode (External)", "With HybridMode (Remotes)" }
 local SHOT_MODES   = { "Legit Aim + Click", "Silent Remote + Fx" }
-local SHOT_PRIOS   = { "Cash Value", "Rarity", "Max Stage", "Nearest", "Crosshair" }
+local SHOT_PRIOS   = { "Cash Value", "Rarity", "Max Stage", "Nearest", "Crosshair (FOV)", "Value / Distance" }
 local FILTER_MODES = { "All", "Selected Only", "Min & Above" }
 
 local POS_SCOPELINE  = Vector3.new(0, 4, 24)
 local POS_SCOPE_EXIT = Vector3.new(0, 4, -8)
 local POS_GUNSHOP    = Vector3.new(-64.48, 4, 8.99)
 local POS_SELLPAD    = Vector3.new(57.48, 4, 8.99)
+local POS_FREECHEST  = Vector3.new(-44.19, 4, 17.19)
+local POS_QUESTGIVER = Vector3.new(39.16, 4, 18.33)
 
-local WIDGET_IDS = {
-    "afk_tap_on", "afk_tap_only_afk", "afk_tap_smart", "afk_tap_delay",
-    "autoshot_on", "autoshot_mode", "autoshot_prio", "autoshot_filter",
-    "autoshot_rarity", "autoshot_smooth", "autoshot_lead", "autoshot_delay",
-    "autoshot_auto_tp", "autoshot_exit_off", "autoshot_auto_scope", "autoshot_hud",
-    "auto_equip_best", "auto_farm_upgrade", "auto_freechest",
-    "auto_offline", "auto_bounty", "auto_sell_all",
-    "esp_on", "esp_filter", "esp_rarity", "esp_in_range",
-    "esp_box", "esp_name", "esp_dist", "esp_value", "esp_tracers", "esp_max_dist",
+local DEFAULTS = {
+    exec_mode           = 0,
+    afk_tap_on          = false,
+    afk_tap_only_afk    = true,
+    afk_tap_smart       = false,
+    afk_tap_delay       = 0.8,
+    afk_ext_auto_button = true,
+    anti_afk_on         = false,
+
+    autoshot_on         = false,
+    autoshot_mode       = 0,
+    autoshot_prio       = 0,
+    autoshot_filter     = 0,
+    autoshot_rarity     = 2,
+    autoshot_fov        = 650,
+    autoshot_fov_circle = false,
+    autoshot_hit_px     = 24,
+    autoshot_smooth     = 0.70,
+    autoshot_lead       = 0.055,
+    autoshot_delay      = 0.75,
+    autoshot_auto_tp    = false,
+    autoshot_exit_off   = true,
+    autoshot_auto_scope = true,
+    autoshot_hud        = true,
+
+    auto_equip_best     = true,
+    auto_farm_upgrade   = false,
+    auto_buy_gun        = false,
+    auto_freechest      = false,
+    auto_offline        = false,
+    auto_bounty         = false,
+    auto_sell_all       = false,
+    auto_snowglobe      = false,
+    auto_lucky_snipe    = false,
+    auto_afk_upgrade    = false,
+    tp_stage_num        = 1,
+
+    esp_on              = true,
+    esp_filter          = 0,
+    esp_rarity          = 0,
+    esp_in_range        = false,
+    esp_box             = true,
+    esp_name            = true,
+    esp_dist            = true,
+    esp_value           = true,
+    esp_tracers         = false,
+    esp_target_line     = true,
+    esp_crosshair       = false,
+    esp_max_dist        = 1800,
 }
 
+local WIDGET_IDS = {}
+for k in pairs(DEFAULTS) do
+    WIDGET_IDS[#WIDGET_IDS + 1] = k
+end
+
+local function getVal(id)
+    local v = UI.GetValue(id)
+    if v == nil then
+        return DEFAULTS[id]
+    end
+    return v
+end
+
+local function isHybridMode()
+    return (getVal("exec_mode") or 0) == 1
+end
+
 local State = {
-    mappedCount   = 0,
-    clickCount    = 0,
-    shotCount     = 0,
-    initialCaught = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0,
-    initialMoney  = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Money")) or 0,
-    lastCaught    = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0,
-    status        = "Idle",
-    herd          = {},
-    posHistory    = {},
-    recentlyShot  = {},
-    activeTarget  = nil,
-    preScopePos   = nil,
-    wasAutoShot   = false,
-    didMaxScope   = false,
-    wasAutoTp     = false,
-    lastClickAt   = 0,
-    lastEquipAt   = 0,
-    lastSellAt    = 0,
-    f8Held        = false,
-    unloading     = false,
+    mappedCount    = 0,
+    lastIndexSync  = 0,
+    clickCount     = 0,
+    shotCount      = 0,
+    sessionStart   = tick(),
+    initialCaught  = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0,
+    initialMoney   = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Money")) or 0,
+    lastCaught     = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0,
+    status         = "Idle",
+    herd           = {},
+    posHistory     = {},
+    recentlyShot   = {},
+    activeTarget   = nil,
+    preScopePos    = nil,
+    maxRangeZ      = 124,
+    wasAutoShot    = false,
+    didMaxScope    = false,
+    wasAutoTp      = false,
+    lastClickAt    = 0,
+    lastEquipAt    = 0,
+    lastSellAt     = 0,
+    lastGunCheckAt = 0,
+    lastAntiAfkAt  = 0,
+    f8Held         = false,
+    unloading      = false,
+    kbAfk          = nil,
+    kbShot         = nil,
+    uiStatText     = {
+        stateLine = "State: Roaming",
+        boostLine = "x2 Boost: OFF",
+        moneyLine = "Money: $0 | Range: 0 (Z 124)",
+        farmLine  = "Farm Lv.1 | Caught: 0",
+        modeLine  = "Mode: No HybridMode (External)",
+    },
 }
 
 local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
@@ -171,6 +247,9 @@ local function getRemote(name)
 end
 
 local function fireRemote(name, ...)
+    if not isHybridMode() then
+        return false
+    end
     local rem = getRemote(name)
     if not rem then return false end
     local args = { ... }
@@ -208,7 +287,6 @@ local function teleportTo(pos)
     end)
 end
 
--- Scope.lua unbinds and unlocks the cursor once root moves past Scope.Leash from ScopeZone.
 local function exitScopeLine()
     State.activeTarget = nil
     State.didMaxScope = false
@@ -243,11 +321,12 @@ local function enterScopeLine()
     end
 
     if LocalPlayer:GetAttribute("AfkTraining") == true then
-        fireRemote("AfkLeave")
-        task.wait(0.25)
+        if isHybridMode() then
+            fireRemote("AfkLeave")
+            task.wait(0.25)
+        end
     end
 
-    -- Retry briefly so a delayed server AfkLeave teleport cannot pull the character back.
     for _ = 1, 6 do
         if not isAlive() then return false end
         if LocalPlayer:GetAttribute("OnScopeLine") == true then
@@ -275,7 +354,7 @@ local function getMyFarmPos()
     return nil
 end
 
-local function getMaxRangeZ()
+local function computeMaxRangeZ()
     local wall = workspace:FindFirstChild("ReachWall")
     if wall then
         local ok, pos = pcall(function() return wall.Position end)
@@ -341,6 +420,7 @@ do
                 }
             end
         end
+        table.sort(STAGE_BOUNDS, function(a, b) return a.stage < b.stage end)
     end
 end
 
@@ -351,8 +431,23 @@ local function getStageAtZ(z)
             return b.stage
         end
     end
-    if z < 28 then return 1 end
+    if z < 124 then return 1 end
     return math.clamp(math.floor((z - 28) / 96) + 1, 1, 18)
+end
+
+local function getStageCenterPos(stageNum)
+    stageNum = math.clamp(math.floor(tonumber(stageNum) or 1), 1, 18)
+    for i = 1, #STAGE_BOUNDS do
+        local b = STAGE_BOUNDS[i]
+        if b.stage == stageNum then
+            return Vector3.new(0, 6, (b.minZ + b.maxZ) * 0.5)
+        end
+    end
+    if stageNum == 1 then
+        return Vector3.new(0, 6, 76)
+    end
+    local sz = 28 + (stageNum - 1) * 96
+    return Vector3.new(0, 6, sz + 48)
 end
 
 local function getStageCash(stage)
@@ -361,35 +456,53 @@ local function getStageCash(stage)
 end
 
 State.mappedCount = syncRaritiesFromIndex()
+State.lastIndexSync = tick()
+State.maxRangeZ = computeMaxRangeZ()
 
 local function saveConfig()
     local data = {}
     for _, id in ipairs(WIDGET_IDS) do
-        data[id] = UI.GetValue(id)
+        data[id] = getVal(id)
     end
     writefile(CONFIG_FILE, HttpService:JSONEncode(data))
-    pcall(function() notify(TAB_NAME, "Config saved.", 2.5) end)
+    pcall(function() notify(TAB_NAME, "Config saved (" .. HUB_VERSION .. ").", 2.5) end)
 end
 
-local function loadConfig()
-    if not isfile(CONFIG_FILE) then return end
+local function loadConfig(silent)
+    if not isfile(CONFIG_FILE) then return false end
     local ok, data = pcall(function()
         return HttpService:JSONDecode(readfile(CONFIG_FILE))
     end)
-    if not (ok and type(data) == "table") then return end
+    if not (ok and type(data) == "table") then return false end
     for _, id in ipairs(WIDGET_IDS) do
-        if data[id] ~= nil then
+        if data[id] ~= nil and type(data[id]) == type(DEFAULTS[id]) then
             UI.SetValue(id, data[id])
         end
     end
-    pcall(function() notify(TAB_NAME, "Config loaded.", 2.5) end)
+    if not silent then
+        pcall(function() notify(TAB_NAME, "Config loaded.", 2.5) end)
+    end
+    return true
 end
 
-local function buyBestGunsAndReturn()
+local function resetDefaults()
+    for id, val in pairs(DEFAULTS) do
+        UI.SetValue(id, val)
+    end
+    pcall(function() notify(TAB_NAME, "Defaults restored.", 2.5) end)
+end
+
+local function buyBestGunsAndReturn(silent)
+    if not isHybridMode() then
+        if not silent then
+            pcall(function() notify(TAB_NAME, "GunShop auto-buy requires HybridMode.", 2.5) end)
+        end
+        return
+    end
+
     local hrp = getHRP()
     if not (LocalPlayer and hrp) then return end
 
-    local oldPos     = hrp.Position
     local money      = tonumber(LocalPlayer:GetAttribute("Money")) or 0
     local ownedRaw   = LocalPlayer:GetAttribute("OwnedGuns")
     local currentGun = tonumber(LocalPlayer:GetAttribute("GunId")) or 1
@@ -404,9 +517,23 @@ local function buyBestGunsAndReturn()
         end
     end
 
-    local hasWork = currentGun < 20
-    if not hasWork then return end
+    local canBuy, bestOwned = false, currentGun
+    local simMoney = money
+    for _, g in ipairs(GUN_CATALOG) do
+        if owned[g.id] and g.id > bestOwned then
+            bestOwned = g.id
+        end
+        if not owned[g.id] and g.price > 0 and simMoney >= g.price then
+            canBuy = true
+            simMoney = simMoney - g.price
+        end
+    end
 
+    if (not canBuy) and bestOwned <= currentGun then
+        return
+    end
+
+    local oldPos = hrp.Position
     teleportTo(POS_GUNSHOP)
     task.wait(0.35)
 
@@ -431,7 +558,30 @@ local function buyBestGunsAndReturn()
     end
 
     teleportTo(oldPos + Vector3.new(0, 1.5, 0))
-    pcall(function() notify(TAB_NAME, "Best gun synced.", 2.5) end)
+    State.status = "Best Gun Synced (#" .. tostring(bestId) .. ")"
+    if not silent then
+        pcall(function() notify(TAB_NAME, "Best gun synced.", 2.5) end)
+    end
+end
+
+local function findExternalAfkButton()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local gui = pg and pg:FindFirstChild("AfkStation")
+    if not gui then return nil end
+
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d.ClassName == "TextButton" or d.ClassName == "ImageButton" then
+            local pos = d.AbsolutePosition
+            local sz  = d.AbsoluteSize
+            if pos and sz and sz.X >= 30 and sz.Y >= 30 and sz.X <= 260 and pos.X > 0 and pos.Y > 0 then
+                local txt = d.ClassName == "TextButton" and tostring(d.Text or "") or ""
+                if string.upper(txt) ~= "LEAVE" then
+                    return Vector2.new(pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5)
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function isTargetValid(t, fMode, rIdx)
@@ -440,13 +590,13 @@ local function isTargetValid(t, fMode, rIdx)
     if cd and (tick() - cd) <= 4.5 then return false end
     if not matchesFilter(t.tier, fMode, rIdx) then return false end
     local ok, pos = pcall(function() return t.part.Position end)
-    return ok and pos and pos.Z < getMaxRangeZ()
+    return ok and pos and pos.Z < State.maxRangeZ
 end
 
 local function pickTarget(sticky)
-    local fMode = UI.GetValue("autoshot_filter") or 0
-    local rIdx  = UI.GetValue("autoshot_rarity") or 0
-    local prio  = UI.GetValue("autoshot_prio") or 0
+    local fMode = getVal("autoshot_filter") or 0
+    local rIdx  = getVal("autoshot_rarity") or 0
+    local prio  = getVal("autoshot_prio") or 0
     local now   = tick()
 
     if sticky and isTargetValid(State.activeTarget, fMode, rIdx) then
@@ -460,10 +610,13 @@ local function pickTarget(sticky)
 
     local camPos  = Camera and Camera.CFrame.Position or POS_SCOPELINE
     local camLook = Camera and Camera.CFrame.LookVector or Vector3.new(0, 0, 1)
+    local hrp     = getHRP()
+    local myPos   = hrp and hrp.Position or camPos
 
     local best, bestScore = nil, -math.huge
-    local list = table.clone(State.herd)
-    for _, e in ipairs(list) do
+    local list = State.herd
+    for i = 1, #list do
+        local e = list[i]
         local cd = State.recentlyShot[e.herdId]
         if e.inRange and e.part and e.part.Parent and (not cd or (now - cd) > 4.5) and matchesFilter(e.tier, fMode, rIdx) then
             local score
@@ -475,10 +628,13 @@ local function pickTarget(sticky)
                 score = e.z
             elseif prio == 3 then
                 score = -e.z
-            else
+            elseif prio == 4 then
                 local d = e.pos - camPos
                 local m = d.Magnitude
                 score = (m > 0.01) and camLook:Dot(d / m) or 0
+            else
+                local dist = math.max((e.pos - myPos).Magnitude, 1)
+                score = e.value / dist
             end
             if score > bestScore then
                 bestScore = score
@@ -489,17 +645,20 @@ local function pickTarget(sticky)
     return best
 end
 
--- Collector: samples HerdView at ~6 Hz for ESP and target prediction.
+-- Collector: samples HerdView & player stats at ~6.5 Hz (zero heavy work in RenderStepped or AddTab)
 task.spawn(function()
     while isAlive() do
-        if State.mappedCount == 0 then
+        local now = tick()
+        if State.mappedCount == 0 and (now - State.lastIndexSync) >= 20 then
+            State.lastIndexSync = now
             State.mappedCount = syncRaritiesFromIndex()
         end
 
+        State.maxRangeZ = computeMaxRangeZ()
+
         local out, seen = {}, {}
         local hv   = workspace:FindFirstChild("HerdView")
-        local maxZ = getMaxRangeZ()
-        local now  = tick()
+        local maxZ = State.maxRangeZ
 
         for hid, ts in pairs(State.recentlyShot) do
             if (now - ts) > 4.5 then
@@ -521,7 +680,9 @@ task.spawn(function()
                             local dt = now - prev.t
                             if dt > 0.02 and dt < 1.0 then
                                 local rv = (pos - prev.pos) / dt
-                                if rv.Magnitude <= 60 then vel = rv end
+                                if rv.Magnitude <= 60 then
+                                    vel = prev.vel:Lerp(rv, 0.45)
+                                end
                             end
                         end
                         State.posHistory[hid] = { pos = pos, t = now, vel = vel }
@@ -555,28 +716,63 @@ task.spawn(function()
         end
 
         State.herd = out
+
+        if LocalPlayer then
+            local isAfk   = (LocalPlayer:GetAttribute("AfkTraining") == true)
+            local onLine  = (LocalPlayer:GetAttribute("OnScopeLine") == true)
+            local boost   = math.floor((tonumber(LocalPlayer:GetAttribute("AfkBoostUntil")) or 0) - os.time())
+            local range   = tonumber(LocalPlayer:GetAttribute("ScopePoints")) or 0
+            local money   = tonumber(LocalPlayer:GetAttribute("Money")) or 0
+            local caught  = tonumber(LocalPlayer:GetAttribute("Caught")) or 0
+            local farmLvl = tonumber(LocalPlayer:GetAttribute("FarmLevel")) or 1
+            local nxtFarm = FARM_PRICES[farmLvl + 1]
+
+            State.uiStatText.modeLine  = "Mode: " .. (isHybridMode() and "With HybridMode (Remotes)" or "No HybridMode (External)")
+            State.uiStatText.stateLine = "State: " .. (isAfk and "AFK" or (onLine and "ScopeLine" or "Roaming"))
+            State.uiStatText.boostLine = boost > 0 and string.format("x2 Boost: %ds", boost) or "x2 Boost: OFF"
+            State.uiStatText.moneyLine = string.format("Money: $%s | Range: %s (Z %d)", shortNumber(money), shortNumber(range), math.floor(maxZ))
+            State.uiStatText.farmLine  = string.format("Farm Lv.%d (%s) | Caught: %d", farmLvl, nxtFarm and ("$" .. shortNumber(nxtFarm)) or "MAX", math.floor(caught))
+        end
+
         task.wait(0.15)
     end
 end)
 
--- AFK Tap Boost worker
+-- AFK Tap Boost & Anti-AFK worker (supports both HybridMode & External No-HybridMode)
 task.spawn(function()
     while isAlive() do
-        local on = UI.GetValue("afk_tap_on")
-        local interval = math.max(0.2, tonumber(UI.GetValue("afk_tap_delay")) or 0.8)
+        local on = getVal("afk_tap_on")
+        local interval = math.max(0.2, tonumber(getVal("afk_tap_delay")) or 0.8)
 
         if on and LocalPlayer then
-            local onlyAfk    = UI.GetValue("afk_tap_only_afk")
+            local onlyAfk    = getVal("afk_tap_only_afk")
             local isTraining = (LocalPlayer:GetAttribute("AfkTraining") == true)
             if onlyAfk and not isTraining then
                 task.wait(0.4)
             else
-                local smart = UI.GetValue("afk_tap_smart")
+                local smart = getVal("afk_tap_smart")
                 local rem   = (tonumber(LocalPlayer:GetAttribute("AfkBoostUntil")) or 0) - os.time()
                 if (not smart) or rem < 5 then
-                    if fireRemote("AfkBoost") then
-                        State.clickCount = State.clickCount + 1
-                        State.status = "AfkBoost Fired"
+                    if isHybridMode() then
+                        if fireRemote("AfkBoost") then
+                            State.clickCount = State.clickCount + 1
+                            State.status = "AfkBoost Fired (Hybrid)"
+                        end
+                    else
+                        if isrbxactive() then
+                            if getVal("afk_ext_auto_button") then
+                                local btnPos = findExternalAfkButton()
+                                if btnPos then
+                                    mousemoveabs(btnPos.X, btnPos.Y)
+                                    task.wait(0.03)
+                                end
+                            end
+                            mouse1click()
+                            State.clickCount = State.clickCount + 1
+                            State.status = "External AFK Click"
+                        else
+                            State.status = "AFK Click (Focus Roblox)"
+                        end
                     end
                 else
                     State.status = string.format("x2 Active (%ds)", math.max(0, math.floor(rem)))
@@ -585,6 +781,17 @@ task.spawn(function()
             end
         else
             task.wait(0.4)
+        end
+
+        if getVal("anti_afk_on") and (tick() - State.lastAntiAfkAt) >= 45 then
+            State.lastAntiAfkAt = tick()
+            if isHybridMode() then
+                fireRemote("IdleReconnect")
+            elseif isrbxactive() then
+                keypress(0x20)
+                task.wait(0.05)
+                keyrelease(0x20)
+            end
         end
     end
 end)
@@ -595,7 +802,7 @@ task.spawn(function()
         local f8Down = isrbxactive() and iskeypressed(VK_F8)
         if f8Down and not State.f8Held then
             State.f8Held = true
-            if UI.GetValue("autoshot_on") then
+            if getVal("autoshot_on") then
                 UI.SetValue("autoshot_on", false)
             end
             exitScopeLine()
@@ -603,17 +810,17 @@ task.spawn(function()
             State.f8Held = false
         end
 
-        local autoTp = UI.GetValue("autoshot_auto_tp")
+        local autoTp = getVal("autoshot_auto_tp")
         if autoTp and not State.wasAutoTp and LocalPlayer and LocalPlayer:GetAttribute("OnScopeLine") ~= true then
             enterScopeLine()
         end
         State.wasAutoTp = autoTp
 
-        local autoOn = UI.GetValue("autoshot_on")
+        local autoOn = getVal("autoshot_on")
         if State.wasAutoShot and not autoOn then
             State.activeTarget = nil
             State.didMaxScope = false
-            if UI.GetValue("autoshot_exit_off") then
+            if getVal("autoshot_exit_off") then
                 exitScopeLine()
             else
                 State.status = "Auto Shot Off"
@@ -625,7 +832,7 @@ task.spawn(function()
             local onLine = (LocalPlayer:GetAttribute("OnScopeLine") == true)
             if not onLine then
                 State.didMaxScope = false
-                if UI.GetValue("autoshot_auto_tp") then
+                if getVal("autoshot_auto_tp") then
                     if enterScopeLine() then
                         State.status = "TP -> ScopeLine"
                         task.wait(0.8)
@@ -635,25 +842,26 @@ task.spawn(function()
             end
 
             if onLine then
-                if UI.GetValue("autoshot_auto_scope") and not State.didMaxScope then
+                if isHybridMode() and getVal("autoshot_auto_scope") and not State.didMaxScope then
                     State.didMaxScope = true
                     fireRemote("ScopeUse", 1)
                 end
 
-                local mode   = UI.GetValue("autoshot_mode") or 0
-                local delay  = math.max(0.35, tonumber(UI.GetValue("autoshot_delay")) or 0.75)
-                local target = pickTarget(mode == 0)
+                local requestedMode = getVal("autoshot_mode") or 0
+                local effectiveMode = (requestedMode == 1 and isHybridMode()) and 1 or 0
+                local delay  = math.max(0.35, tonumber(getVal("autoshot_delay")) or 0.75)
+                local target = pickTarget(effectiveMode == 0)
                 State.activeTarget = target
 
                 if target then
-                    if mode == 1 then
+                    if effectiveMode == 1 then
                         local ok, pos = pcall(function() return target.part.Position end)
                         if ok and pos then
                             fireRemote("ShotFx", pos)
                             if fireRemote("HerdShoot", target.herdId) then
                                 State.recentlyShot[target.herdId] = tick()
                                 State.shotCount = State.shotCount + 1
-                                State.status = string.format("Shot [%s S%d] %s", target.tier, target.stage, target.name)
+                                State.status = string.format("Silent [%s S%d] %s", target.tier, target.stage, target.name)
                             end
                         end
                         task.wait(delay)
@@ -676,45 +884,65 @@ task.spawn(function()
     end
 end)
 
--- Economy & farm automation
+-- Economy, Farm & Event automation (HybridMode Remotes)
 task.spawn(function()
     while isAlive() do
-        local now = tick()
-        local curCaught = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0
-        local caughtNew = curCaught > State.lastCaught
-        State.lastCaught = curCaught
+        if isHybridMode() then
+            local now = tick()
+            local curCaught = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0
+            local caughtNew = curCaught > State.lastCaught
+            State.lastCaught = curCaught
 
-        if UI.GetValue("auto_equip_best") and (caughtNew or (now - State.lastEquipAt) >= 10) then
-            State.lastEquipAt = now
-            fireRemote("EggAction", "EquipBest")
-        end
-
-        if UI.GetValue("auto_farm_upgrade") and LocalPlayer then
-            local lvl  = tonumber(LocalPlayer:GetAttribute("FarmLevel")) or 1
-            local cost = FARM_PRICES[lvl + 1]
-            local cash = tonumber(LocalPlayer:GetAttribute("Money")) or 0
-            if cost and cash >= cost then
-                fireRemote("FarmUpgrade")
+            if getVal("auto_equip_best") and (caughtNew or (now - State.lastEquipAt) >= 10) then
+                State.lastEquipAt = now
+                fireRemote("EggAction", "EquipBest")
             end
-        end
 
-        if UI.GetValue("auto_freechest") then fireRemote("FreeChestClaim") end
-        if UI.GetValue("auto_offline") then fireRemote("OfflineEarnings", "claim") end
-        if UI.GetValue("auto_bounty") then
-            for i = 1, 3 do fireRemote("Bounty", "Reward", i) end
-        end
+            if getVal("auto_farm_upgrade") and LocalPlayer then
+                local lvl  = tonumber(LocalPlayer:GetAttribute("FarmLevel")) or 1
+                local cost = FARM_PRICES[lvl + 1]
+                local cash = tonumber(LocalPlayer:GetAttribute("Money")) or 0
+                if cost and cash >= cost then
+                    fireRemote("FarmUpgrade")
+                end
+            end
 
-        if UI.GetValue("auto_sell_all") and (now - State.lastSellAt) >= 15 then
-            State.lastSellAt = now
-            fireRemote("EggAction", "SellAll")
+            if getVal("auto_buy_gun") and (now - State.lastGunCheckAt) >= 12 then
+                State.lastGunCheckAt = now
+                buyBestGunsAndReturn(true)
+            end
+
+            if getVal("auto_afk_upgrade") then fireRemote("AfkUpgrade") end
+            if getVal("auto_freechest")   then fireRemote("FreeChestClaim") end
+            if getVal("auto_offline")     then fireRemote("OfflineEarnings", "claim") end
+            if getVal("auto_lucky_snipe") then fireRemote("LuckySnipeSwitch") end
+
+            if getVal("auto_bounty") then
+                for i = 1, 3 do fireRemote("Bounty", "Reward", i) end
+            end
+
+            if getVal("auto_snowglobe") then
+                local sg = workspace:FindFirstChild("SnowGlobeLocal")
+                if sg then
+                    for _, globe in ipairs(sg:GetChildren()) do
+                        fireRemote("SnowGlobeHit", globe.Name)
+                    end
+                end
+                fireRemote("SnowGlobeReward")
+            end
+
+            if getVal("auto_sell_all") and (now - State.lastSellAt) >= 15 then
+                State.lastSellAt = now
+                fireRemote("EggAction", "SellAll")
+            end
         end
 
         task.wait(2.5)
     end
 end)
 
--- Preallocated Drawing pool for ESP + live HUD
-local MAX_ESP_SLOTS = 50
+-- Preallocated Drawing pool for ESP + HUD + FOV Circle + Crosshair + Target Line
+local MAX_ESP_SLOTS = 60
 local espPool = {}
 
 for i = 1, MAX_ESP_SLOTS do
@@ -744,6 +972,28 @@ for i = 1, MAX_ESP_SLOTS do
     espPool[i] = { box = box, nameTag = nameTag, subTag = subTag, tracer = tracer }
 end
 
+local fovCircle = Drawing.new("Circle")
+fovCircle.Thickness = 1.5
+fovCircle.NumSides = 48
+fovCircle.Filled = false
+fovCircle.Color = Color3.fromRGB(115, 255, 210)
+fovCircle.Visible = false
+
+local crosshairH = Drawing.new("Line")
+crosshairH.Thickness = 1.5
+crosshairH.Color = Color3.fromRGB(255, 255, 255)
+crosshairH.Visible = false
+
+local crosshairV = Drawing.new("Line")
+crosshairV.Thickness = 1.5
+crosshairV.Color = Color3.fromRGB(255, 255, 255)
+crosshairV.Visible = false
+
+local targetLine = Drawing.new("Line")
+targetLine.Thickness = 1.5
+targetLine.Color = Color3.fromRGB(255, 225, 65)
+targetLine.Visible = false
+
 local hudText = Drawing.new("Text")
 hudText.Size = 14
 hudText.Center = false
@@ -760,30 +1010,56 @@ local function hideSlot(slot)
     slot.tracer.Visible = false
 end
 
-local renderConn = RunService.RenderStepped:Connect(function()
+local renderConn = RunService.RenderStepped:Connect(function(dt)
     local vp = Camera and Camera.ViewportSize or Vector2.new(1280, 720)
     local cx, cy = vp.X * 0.5, vp.Y * 0.5
+    local center = Vector2.new(cx, cy)
     local bottom = Vector2.new(cx, vp.Y)
+    local dtScale = math.clamp((dt or 0.016) * 60, 0.25, 2.5)
 
-    local autoOn   = UI.GetValue("autoshot_on")
-    local shotMode = UI.GetValue("autoshot_mode") or 0
+    local autoOn        = getVal("autoshot_on")
+    local requestedMode = getVal("autoshot_mode") or 0
+    local shotMode      = (requestedMode == 1 and isHybridMode()) and 1 or 0
+    local fovRadius     = tonumber(getVal("autoshot_fov")) or 650
+
+    if getVal("esp_crosshair") then
+        crosshairH.From = Vector2.new(cx - 7, cy)
+        crosshairH.To   = Vector2.new(cx + 7, cy)
+        crosshairH.Visible = true
+        crosshairV.From = Vector2.new(cx, cy - 7)
+        crosshairV.To   = Vector2.new(cx, cy + 7)
+        crosshairV.Visible = true
+    else
+        crosshairH.Visible = false
+        crosshairV.Visible = false
+    end
+
+    if autoOn and shotMode == 0 and getVal("autoshot_fov_circle") then
+        fovCircle.Position = center
+        fovCircle.Radius   = fovRadius
+        fovCircle.Visible  = true
+    else
+        fovCircle.Visible  = false
+    end
 
     if autoOn and shotMode == 0 then
         local t = State.activeTarget
         if t and t.part and t.part.Parent and isrbxactive() and Camera then
             local onLine = LocalPlayer and (LocalPlayer:GetAttribute("OnScopeLine") == true)
             local camCF  = Camera.CFrame
-            -- Camera leaves Z < 38 during ShotCutscene; skip aiming while bullet flies.
             if onLine and camCF.Position.Z < 38 then
-                local lead   = tonumber(UI.GetValue("autoshot_lead")) or 0.055
+                local lead   = tonumber(getVal("autoshot_lead")) or 0.055
                 local aimPos = t.part.Position + (t.vel or Vector3.zero) * lead
                 local sPos, onScreen = WorldToScreen(aimPos)
-                local delay  = math.max(0.45, tonumber(UI.GetValue("autoshot_delay")) or 0.75)
-                local smooth = tonumber(UI.GetValue("autoshot_smooth")) or 0.70
+                local delay  = math.max(0.45, tonumber(getVal("autoshot_delay")) or 0.75)
+                local smooth = tonumber(getVal("autoshot_smooth")) or 0.70
+                local hitPx  = tonumber(getVal("autoshot_hit_px")) or 24
+                local gain   = math.clamp(smooth * dtScale, 0.05, 1.0)
 
                 if onScreen then
                     local dx, dy = sPos.X - cx, sPos.Y - cy
-                    if (dx * dx + dy * dy) <= 400 then
+                    local dist2D = math.sqrt(dx * dx + dy * dy)
+                    if dist2D <= hitPx then
                         if (tick() - State.lastClickAt) >= delay then
                             State.lastClickAt = tick()
                             State.recentlyShot[t.herdId] = tick()
@@ -791,9 +1067,9 @@ local renderConn = RunService.RenderStepped:Connect(function()
                             State.status = string.format("Aim Shot [%s S%d] %s", t.tier, t.stage, t.name)
                             mouse1click()
                         end
-                    else
-                        local mx = math.clamp(dx * smooth, -130, 130)
-                        local my = math.clamp(dy * smooth, -130, 130)
+                    elseif dist2D <= fovRadius then
+                        local mx = math.clamp(dx * gain, -130, 130)
+                        local my = math.clamp(dy * gain, -130, 130)
                         if math.abs(mx) >= 1 or math.abs(my) >= 1 then
                             mousemoverel(mx, my)
                         end
@@ -803,8 +1079,8 @@ local renderConn = RunService.RenderStepped:Connect(function()
                     local yaw   = math.atan2(rel.X, -rel.Z)
                     local horiz = math.sqrt(rel.X * rel.X + rel.Z * rel.Z)
                     local pitch = math.atan2(rel.Y, math.max(horiz, 0.001))
-                    local mx    = math.clamp(yaw * 950 * smooth, -130, 130)
-                    local my    = math.clamp(-pitch * 950 * smooth, -130, 130)
+                    local mx    = math.clamp(yaw * 950 * gain, -130, 130)
+                    local my    = math.clamp(-pitch * 950 * gain, -130, 130)
                     if math.abs(mx) >= 1 or math.abs(my) >= 1 then
                         mousemoverel(mx, my)
                     end
@@ -813,16 +1089,16 @@ local renderConn = RunService.RenderStepped:Connect(function()
         end
     end
 
-    if autoOn and UI.GetValue("autoshot_hud") then
+    if autoOn and getVal("autoshot_hud") then
         local caught = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0
         local money  = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Money")) or 0
         local cGain  = math.max(0, math.floor(caught - State.initialCaught))
         local mGain  = math.max(0, money - State.initialMoney)
         local t = State.activeTarget
         local tStr = t and string.format("[%s S%d] %s", t.tier, t.stage, t.name) or "Scanning..."
-        local mStr = (shotMode == 0) and "Legit" or "Silent"
+        local mStr = (shotMode == 0) and (isHybridMode() and "Legit" or "Legit/Ext") or "Silent"
         hudText.Text = string.format(
-            "AUTO SHOT (%s) | %s | Shots: %d | Caught: +%d | +$%s | [F8] Exit Scope",
+            "AUTO SHOT (%s) | %s | Shots: %d | Caught: +%d | +$%s | [F8] Exit",
             mStr, tStr, State.shotCount, cGain, shortNumber(mGain)
         )
         hudText.Visible = true
@@ -830,20 +1106,37 @@ local renderConn = RunService.RenderStepped:Connect(function()
         hudText.Visible = false
     end
 
-    if not UI.GetValue("esp_on") then
+    local tLineDrawn = false
+    if getVal("esp_target_line") and State.activeTarget and State.activeTarget.part and State.activeTarget.part.Parent then
+        local ok, tPos = pcall(function() return State.activeTarget.part.Position end)
+        if ok and tPos then
+            local tsPos, tVis = WorldToScreen(tPos)
+            if tVis then
+                targetLine.From = center
+                targetLine.To   = Vector2.new(tsPos.X, tsPos.Y)
+                targetLine.Visible = true
+                tLineDrawn = true
+            end
+        end
+    end
+    if not tLineDrawn then
+        targetLine.Visible = false
+    end
+
+    if not getVal("esp_on") then
         for i = 1, MAX_ESP_SLOTS do hideSlot(espPool[i]) end
         return
     end
 
-    local fMode     = UI.GetValue("esp_filter") or 0
-    local rIdx      = UI.GetValue("esp_rarity") or 0
-    local onlyRange = UI.GetValue("esp_in_range")
-    local showBox   = UI.GetValue("esp_box")
-    local showName  = UI.GetValue("esp_name")
-    local showDist  = UI.GetValue("esp_dist")
-    local showVal   = UI.GetValue("esp_value")
-    local showTrace = UI.GetValue("esp_tracers")
-    local maxDist   = UI.GetValue("esp_max_dist") or 1800
+    local fMode     = getVal("esp_filter") or 0
+    local rIdx      = getVal("esp_rarity") or 0
+    local onlyRange = getVal("esp_in_range")
+    local showBox   = getVal("esp_box")
+    local showName  = getVal("esp_name")
+    local showDist  = getVal("esp_dist")
+    local showVal   = getVal("esp_value")
+    local showTrace = getVal("esp_tracers")
+    local maxDist   = getVal("esp_max_dist") or 1800
 
     local hrp      = getHRP()
     local myPos    = hrp and hrp.Position
@@ -855,59 +1148,61 @@ local renderConn = RunService.RenderStepped:Connect(function()
         if n >= MAX_ESP_SLOTS then break end
         local e = list[i]
         if e.part and e.part.Parent and (not onlyRange or e.inRange) and matchesFilter(e.tier, fMode, rIdx) then
-            local pos  = e.part.Position
-            local dist = myPos and (myPos - pos).Magnitude or pos.Z
-            if dist <= maxDist then
-                local sPos, visible = WorldToScreen(pos)
-                if visible then
-                    n = n + 1
-                    local slot   = espPool[n]
-                    local locked = (lockedId ~= nil and e.herdId == lockedId)
-                    local col    = locked and Color3.fromRGB(255, 255, 0) or e.color
-                    local h      = math.clamp(950 / (dist + 1), 16, 110)
-                    local w      = h * 0.85
-                    local topX   = sPos.X - w * 0.5
-                    local topY   = sPos.Y - h * 0.5
+            local ok, pos = pcall(function() return e.part.Position end)
+            if ok and pos then
+                local dist = myPos and (myPos - pos).Magnitude or pos.Z
+                if dist <= maxDist then
+                    local sPos, visible = WorldToScreen(pos)
+                    if visible then
+                        n = n + 1
+                        local slot   = espPool[n]
+                        local locked = (lockedId ~= nil and e.herdId == lockedId)
+                        local col    = locked and Color3.fromRGB(255, 255, 0) or e.color
+                        local h      = math.clamp(950 / (dist + 1), 16, 110)
+                        local w      = h * 0.85
+                        local topX   = sPos.X - w * 0.5
+                        local topY   = sPos.Y - h * 0.5
 
-                    if showBox then
-                        slot.box.Position = Vector2.new(topX, topY)
-                        slot.box.Size     = Vector2.new(w, h)
-                        slot.box.Color    = col
-                        slot.box.Visible  = true
-                    else
-                        slot.box.Visible = false
-                    end
+                        if showBox then
+                            slot.box.Position = Vector2.new(topX, topY)
+                            slot.box.Size     = Vector2.new(w, h)
+                            slot.box.Color    = col
+                            slot.box.Visible  = true
+                        else
+                            slot.box.Visible = false
+                        end
 
-                    if showName then
-                        local tag = locked and "[TARGET] " or ""
-                        slot.nameTag.Text     = string.format("%s[S%d | %s] %s", tag, e.stage, e.tier, e.name)
-                        slot.nameTag.Position = Vector2.new(sPos.X, topY - 15)
-                        slot.nameTag.Color    = col
-                        slot.nameTag.Visible  = true
-                    else
-                        slot.nameTag.Visible = false
-                    end
+                        if showName then
+                            local tag = locked and "[TARGET] " or ""
+                            slot.nameTag.Text     = string.format("%s[S%d | %s] %s", tag, e.stage, e.tier, e.name)
+                            slot.nameTag.Position = Vector2.new(sPos.X, topY - 15)
+                            slot.nameTag.Color    = col
+                            slot.nameTag.Visible  = true
+                        else
+                            slot.nameTag.Visible = false
+                        end
 
-                    if showDist or showVal then
-                        local parts = {}
-                        if showDist then parts[#parts + 1] = string.format("%dm", math.floor(dist)) end
-                        if showVal  then parts[#parts + 1] = "$" .. shortNumber(e.value) .. "/s" end
-                        parts[#parts + 1] = e.inRange and "IN" or "OUT"
-                        slot.subTag.Text     = table.concat(parts, " | ")
-                        slot.subTag.Position = Vector2.new(sPos.X, topY + h + 2)
-                        slot.subTag.Color    = e.inRange and Color3.fromRGB(120, 255, 130) or Color3.fromRGB(255, 110, 110)
-                        slot.subTag.Visible  = true
-                    else
-                        slot.subTag.Visible = false
-                    end
+                        if showDist or showVal then
+                            local parts = {}
+                            if showDist then parts[#parts + 1] = string.format("%dm", math.floor(dist)) end
+                            if showVal  then parts[#parts + 1] = "$" .. shortNumber(e.value) .. "/s" end
+                            parts[#parts + 1] = e.inRange and "IN" or "OUT"
+                            slot.subTag.Text     = table.concat(parts, " | ")
+                            slot.subTag.Position = Vector2.new(sPos.X, topY + h + 2)
+                            slot.subTag.Color    = e.inRange and Color3.fromRGB(120, 255, 130) or Color3.fromRGB(255, 110, 110)
+                            slot.subTag.Visible  = true
+                        else
+                            slot.subTag.Visible = false
+                        end
 
-                    if showTrace then
-                        slot.tracer.From    = bottom
-                        slot.tracer.To      = Vector2.new(sPos.X, sPos.Y)
-                        slot.tracer.Color   = col
-                        slot.tracer.Visible = true
-                    else
-                        slot.tracer.Visible = false
+                        if showTrace then
+                            slot.tracer.From    = bottom
+                            slot.tracer.To      = Vector2.new(sPos.X, sPos.Y)
+                            slot.tracer.Color   = col
+                            slot.tracer.Visible = true
+                        else
+                            slot.tracer.Visible = false
+                        end
                     end
                 end
             end
@@ -927,8 +1222,15 @@ local function destroyHub(isReload)
         _G.SFA_HUB_BOOT = nil
     end
 
+    pcall(function() if State.kbAfk  then State.kbAfk:RemoveFromHotkey()  end end)
+    pcall(function() if State.kbShot then State.kbShot:RemoveFromHotkey() end end)
+
     pcall(function() renderConn:Disconnect() end)
     pcall(function() hudText:Remove() end)
+    pcall(function() fovCircle:Remove() end)
+    pcall(function() crosshairH:Remove() end)
+    pcall(function() crosshairV:Remove() end)
+    pcall(function() targetLine:Remove() end)
     for i = 1, MAX_ESP_SLOTS do
         pcall(function()
             espPool[i].box:Remove()
@@ -949,80 +1251,116 @@ end
 _G.SFA_HUB_STOP = destroyHub
 
 UI.AddTab(TAB_NAME, function(tab)
-    local left = tab:Section("Automation", "Left", { "AFK & Tap", "Auto Shot", "Farm & TP" }, 440)
+    local left = tab:Section("Automation " .. HUB_VERSION, "Left", { "Mode & AFK", "Auto Shot", "Farm & Hybrid", "Teleports" }, 465)
 
     if left.page == 0 then
-        left:Toggle("afk_tap_on", "Auto Click Tap x2", false)
+        left:Combo("exec_mode", "Execution Mode", EXEC_MODES, DEFAULTS.exec_mode)
+        left:Tip("Select 'With HybridMode' only when Matcha Hybrid Mode is enabled")
+        left:Spacing()
+
+        left:Toggle("afk_tap_on", "Auto Click Tap x2", DEFAULTS.afk_tap_on)
         local kb = left:Keybind("afk_tap_kb", VK_F6, "toggle")
         kb:AddToHotkey("Auto Tap x2", "afk_tap_on")
-        left:Tip("Fires AfkBoost while at the AFK station")
+        State.kbAfk = kb
+        left:Tip("Hybrid: fires AfkBoost remote | No Hybrid: external mouse click")
 
-        left:Toggle("afk_tap_only_afk", "Only While AFK Training", true)
-        left:Toggle("afk_tap_smart", "Smart Refresh (<5s)", false)
-        left:SliderFloat("afk_tap_delay", "Interval (s)", 0.2, 5.0, 0.8, "%.1f")
+        left:Toggle("afk_tap_only_afk", "Only While AFK Training", DEFAULTS.afk_tap_only_afk)
+        left:Toggle("afk_tap_smart", "Smart Refresh (<5s)", DEFAULTS.afk_tap_smart)
+        left:Toggle("afk_ext_auto_button", "External: Auto-Aim Tap Button", DEFAULTS.afk_ext_auto_button)
+        left:SliderFloat("afk_tap_delay", "Interval (s)", 0.2, 5.0, DEFAULTS.afk_tap_delay, "%.1f")
+        left:Toggle("anti_afk_on", "Anti-AFK Keep-Alive", DEFAULTS.anti_afk_on)
 
-        left:Spacing()
-        left:Button("Trigger Tap x2 Once", function()
-            task.spawn(function()
-                if fireRemote("AfkBoost") then
-                    State.clickCount = State.clickCount + 1
-                    State.status = "Manual AfkBoost"
-                end
+        if isHybridMode() then
+            left:Spacing()
+            left:Button("Trigger Tap x2 Once", function()
+                task.spawn(function()
+                    if fireRemote("AfkBoost") then
+                        State.clickCount = State.clickCount + 1
+                        State.status = "Manual AfkBoost"
+                    end
+                end)
             end)
-        end)
-        left:Button("Upgrade AFK Dummy Once", function()
-            task.spawn(function() fireRemote("AfkUpgrade") end)
-        end)
-        left:Button("Max Scope Power (100%)", function()
-            task.spawn(function() fireRemote("ScopeUse", 1) end)
-        end)
+            left:Button("Upgrade AFK Dummy Once", function()
+                task.spawn(function() fireRemote("AfkUpgrade") end)
+            end)
+            left:Button("Max Scope Power (100%)", function()
+                task.spawn(function() fireRemote("ScopeUse", 1) end)
+            end)
+        else
+            left:Spacing()
+            left:Text("Remote buttons hidden (No HybridMode).")
+        end
 
     elseif left.page == 1 then
-        left:Toggle("autoshot_on", "Auto Shot Animals", false)
+        left:Toggle("autoshot_on", "Auto Shot Animals", DEFAULTS.autoshot_on)
         local skb = left:Keybind("autoshot_kb", VK_F7, "toggle")
         skb:AddToHotkey("Auto Shot", "autoshot_on")
-        left:Tip("F7 toggles Auto Shot; F8 exits ScopeLine and unlocks the camera")
+        State.kbShot = skb
+        left:Tip("F7 toggles Auto Shot; F8 exits ScopeLine and unlocks camera")
 
-        left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, 0)
-        left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, 0)
-        left:Combo("autoshot_filter", "Rarity Filter", FILTER_MODES, 0)
-        left:Combo("autoshot_rarity", "Target Rarity", RARITIES, 2)
-        left:Toggle("autoshot_auto_tp", "Auto TP to ScopeLine", false)
-        left:Toggle("autoshot_exit_off", "Auto Exit Scope When Off", true)
-        left:Toggle("autoshot_auto_scope", "Auto Max Scope Power", true)
-        left:Toggle("autoshot_hud", "Show Auto Shot HUD", true)
-        left:SliderFloat("autoshot_smooth", "Aim Smoothness", 0.20, 1.00, 0.70, "%.2f")
-        left:SliderFloat("autoshot_lead", "Velocity Lead (s)", 0.00, 0.15, 0.055, "%.3f")
-        left:SliderFloat("autoshot_delay", "Shot Cooldown (s)", 0.35, 3.0, 0.75, "%.2f")
-        left:Button("TP -> ScopeLine Now", function()
+        left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, DEFAULTS.autoshot_mode)
+        if not isHybridMode() and getVal("autoshot_mode") == 1 then
+            left:Text("Silent Remote requires HybridMode -> using Legit.")
+        end
+        left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, DEFAULTS.autoshot_prio)
+        left:Combo("autoshot_filter", "Rarity Filter", FILTER_MODES, DEFAULTS.autoshot_filter)
+        left:Combo("autoshot_rarity", "Target Rarity", RARITIES, DEFAULTS.autoshot_rarity)
+        left:Toggle("autoshot_auto_tp", "Auto TP to ScopeLine", DEFAULTS.autoshot_auto_tp)
+        left:Toggle("autoshot_exit_off", "Auto Exit Scope When Off", DEFAULTS.autoshot_exit_off)
+        if isHybridMode() then
+            left:Toggle("autoshot_auto_scope", "Auto Max Scope Power", DEFAULTS.autoshot_auto_scope)
+        end
+        left:Toggle("autoshot_hud", "Show Auto Shot HUD", DEFAULTS.autoshot_hud)
+        left:Toggle("autoshot_fov_circle", "Draw Aim FOV Circle", DEFAULTS.autoshot_fov_circle)
+        left:SliderInt("autoshot_fov", "Aim FOV Radius (px)", 80, 1000, DEFAULTS.autoshot_fov)
+        left:SliderInt("autoshot_hit_px", "Trigger Radius (px)", 10, 50, DEFAULTS.autoshot_hit_px)
+        left:SliderFloat("autoshot_smooth", "Aim Smoothness", 0.15, 1.00, DEFAULTS.autoshot_smooth, "%.2f")
+        left:SliderFloat("autoshot_lead", "Velocity Lead (s)", 0.00, 0.15, DEFAULTS.autoshot_lead, "%.3f")
+        left:SliderFloat("autoshot_delay", "Shot Cooldown (s)", 0.35, 3.0, DEFAULTS.autoshot_delay, "%.2f")
+
+    elseif left.page == 2 then
+        if isHybridMode() then
+            left:Toggle("auto_equip_best", "Auto Equip Best Pets", DEFAULTS.auto_equip_best)
+            left:Toggle("auto_farm_upgrade", "Auto Upgrade Farm (Smart)", DEFAULTS.auto_farm_upgrade)
+            left:Toggle("auto_buy_gun", "Auto Buy & Equip Best Gun", DEFAULTS.auto_buy_gun)
+            left:Toggle("auto_afk_upgrade", "Auto Upgrade AFK Dummy", DEFAULTS.auto_afk_upgrade)
+            left:Toggle("auto_freechest", "Auto Claim Free Chest", DEFAULTS.auto_freechest)
+            left:Toggle("auto_offline", "Auto Claim Offline Cash", DEFAULTS.auto_offline)
+            left:Toggle("auto_bounty", "Auto Claim Bounties", DEFAULTS.auto_bounty)
+            left:Toggle("auto_snowglobe", "Auto SnowGlobe / Frost Event", DEFAULTS.auto_snowglobe)
+            left:Toggle("auto_lucky_snipe", "Auto Lucky Snipe Switch", DEFAULTS.auto_lucky_snipe)
+            left:Toggle("auto_sell_all", "Auto Sell Unequipped (15s)", DEFAULTS.auto_sell_all)
+
+            left:Spacing()
+            left:Button("TP, Buy & Equip Best Gun", function()
+                task.spawn(function() buyBestGunsAndReturn(false) end)
+            end)
+            left:Button("Sell All Unequipped Now", function()
+                task.spawn(function() fireRemote("EggAction", "SellAll") end)
+            end)
+        else
+            left:Text("HybridMode is OFF (External Mode).")
+            left:Text("Remote economy & auto-claim features")
+            left:Text("require Matcha HybridMode enabled.")
+            left:Spacing()
+            left:Text("Available in External Mode:")
+            left:Text("- Legit Aimbot + Velocity Lead")
+            left:Text("- External AFK Auto-Tapper")
+            left:Text("- Rarity & Value ESP + Target Line")
+            left:Text("- All Pad & Stage Teleports")
+        end
+
+    elseif left.page == 3 then
+        left:Button("TP -> ScopeLine", function()
             task.spawn(enterScopeLine)
         end)
-        left:Button("Exit ScopeLine Now [F8]", function()
+        left:Button("Exit ScopeLine [F8]", function()
             task.spawn(function()
-                if UI.GetValue("autoshot_on") then
+                if getVal("autoshot_on") then
                     UI.SetValue("autoshot_on", false)
                 end
                 exitScopeLine()
             end)
-        end)
-
-    elseif left.page == 2 then
-        left:Toggle("auto_equip_best", "Auto Equip Best Pets", true)
-        left:Toggle("auto_farm_upgrade", "Auto Upgrade Farm (Smart)", false)
-        left:Toggle("auto_freechest", "Auto Claim Free Chest", false)
-        left:Toggle("auto_offline", "Auto Claim Offline Cash", false)
-        left:Toggle("auto_bounty", "Auto Claim Bounties", false)
-        left:Toggle("auto_sell_all", "Auto Sell Unequipped (15s)", false)
-
-        left:Spacing()
-        left:Button("TP, Buy & Equip Best Gun", function()
-            task.spawn(buyBestGunsAndReturn)
-        end)
-        left:Button("Sell All Unequipped Now", function()
-            task.spawn(function() fireRemote("EggAction", "SellAll") end)
-        end)
-        left:Button("TP -> ScopeLine", function()
-            task.spawn(enterScopeLine)
         end)
         left:Button("TP -> My Farm", function()
             task.spawn(function()
@@ -1036,40 +1374,50 @@ UI.AddTab(TAB_NAME, function(tab)
         left:Button("TP -> SellPad", function()
             task.spawn(function() teleportTo(POS_SELLPAD) end)
         end)
+        left:Button("TP -> FreeChest", function()
+            task.spawn(function() teleportTo(POS_FREECHEST) end)
+        end)
+        left:Button("TP -> QuestGiver", function()
+            task.spawn(function() teleportTo(POS_QUESTGIVER) end)
+        end)
+
+        left:Spacing()
+        left:SliderInt("tp_stage_num", "Target Stage", 1, 18, DEFAULTS.tp_stage_num)
+        left:Button("TP -> Selected Stage", function()
+            task.spawn(function()
+                teleportTo(getStageCenterPos(getVal("tp_stage_num")))
+            end)
+        end)
     end
 
     local esp = tab:Section("Rarity & Value ESP", "Right")
-    esp:Toggle("esp_on", "Enable ESP", true)
-    esp:Combo("esp_filter", "Filter", FILTER_MODES, 0)
-    esp:Combo("esp_rarity", "Rarity", RARITIES, 0)
-    esp:Toggle("esp_in_range", "In-Range Only", false)
-    esp:Toggle("esp_box", "2D Boxes", true)
-    esp:Toggle("esp_name", "Stage, Rarity & Name", true)
-    esp:Toggle("esp_dist", "Distance & Range", true)
-    esp:Toggle("esp_value", "Est. Cash/s", true)
-    esp:Toggle("esp_tracers", "Tracers", false)
-    esp:SliderInt("esp_max_dist", "Max Distance", 100, 2500, 1800)
+    esp:Toggle("esp_on", "Enable ESP", DEFAULTS.esp_on)
+    esp:Combo("esp_filter", "Filter", FILTER_MODES, DEFAULTS.esp_filter)
+    esp:Combo("esp_rarity", "Rarity", RARITIES, DEFAULTS.esp_rarity)
+    esp:Toggle("esp_in_range", "In-Range Only", DEFAULTS.esp_in_range)
+    esp:Toggle("esp_box", "2D Boxes", DEFAULTS.esp_box)
+    esp:Toggle("esp_name", "Stage, Rarity & Name", DEFAULTS.esp_name)
+    esp:Toggle("esp_dist", "Distance & Range", DEFAULTS.esp_dist)
+    esp:Toggle("esp_value", "Est. Cash/s", DEFAULTS.esp_value)
+    esp:Toggle("esp_tracers", "Tracers", DEFAULTS.esp_tracers)
+    esp:Toggle("esp_target_line", "Target Snap Line", DEFAULTS.esp_target_line)
+    esp:Toggle("esp_crosshair", "Center Crosshair", DEFAULTS.esp_crosshair)
+    esp:SliderInt("esp_max_dist", "Max Distance", 100, 2500, DEFAULTS.esp_max_dist)
 
     local stat = tab:Section("Status & Config", "Right")
-    local isAfk   = LocalPlayer and (LocalPlayer:GetAttribute("AfkTraining") == true)
-    local onLine  = LocalPlayer and (LocalPlayer:GetAttribute("OnScopeLine") == true)
-    local boost   = math.floor((LocalPlayer and tonumber(LocalPlayer:GetAttribute("AfkBoostUntil")) or 0) - os.time())
-    local range   = LocalPlayer and tonumber(LocalPlayer:GetAttribute("ScopePoints")) or 0
-    local money   = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Money")) or 0
-    local caught  = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0
-    local farmLvl = LocalPlayer and tonumber(LocalPlayer:GetAttribute("FarmLevel")) or 1
-    local nxtFarm = FARM_PRICES[farmLvl + 1]
-
-    stat:Text("State: " .. (isAfk and "AFK" or (onLine and "ScopeLine" or "Roaming")))
-    stat:Text(boost > 0 and string.format("x2 Boost: %ds", boost) or "x2 Boost: OFF")
-    stat:Text(string.format("Money: $%s | Range: %s (Z %d)", shortNumber(money), shortNumber(range), math.floor(getMaxRangeZ())))
-    stat:Text(string.format("Farm Lv.%d (%s) | Caught: %d", farmLvl, nxtFarm and ("$" .. shortNumber(nxtFarm)) or "MAX", math.floor(caught)))
+    stat:Text(State.uiStatText.modeLine)
+    stat:Text(State.uiStatText.stateLine)
+    stat:Text(State.uiStatText.boostLine)
+    stat:Text(State.uiStatText.moneyLine)
+    stat:Text(State.uiStatText.farmLine)
     stat:Text("Status: " .. State.status)
 
     stat:Button("Save Config", saveConfig)
-    stat:Button("Load Config", loadConfig)
+    stat:Button("Load Config", function() loadConfig(false) end)
+    stat:Button("Reset Defaults", resetDefaults)
     stat:Button("Unload Hub", function() destroyHub(false) end)
 end)
 
-pcall(function() notify(TAB_NAME, "Loaded! F6=Tap | F7=Shot | F8=Exit Scope", 4) end)
-print("[SnipeForAnimalsHub] Loaded | Index: " .. tostring(State.mappedCount) .. " | Stages: " .. tostring(#STAGE_BOUNDS))
+loadConfig(true)
+pcall(function() notify(TAB_NAME, HUB_VERSION .. " Loaded! F6=Tap | F7=Shot | F8=Exit", 4) end)
+print("[SnipeForAnimalsHub " .. HUB_VERSION .. "] Loaded | Index: " .. tostring(State.mappedCount) .. " | Stages: " .. tostring(#STAGE_BOUNDS))
