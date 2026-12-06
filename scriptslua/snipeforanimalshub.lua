@@ -1058,7 +1058,8 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
         if t and t.part and t.part.Parent and isrbxactive() and Camera then
             local onLine = LocalPlayer and (LocalPlayer:GetAttribute("OnScopeLine") == true)
             local camCF  = Camera.CFrame
-            if onLine and camCF.Position.Z < 38 then
+            -- Skip aiming briefly right after firing while bullet cutscene plays; works at any scope zoom Z.
+            if onLine and (tick() - State.lastClickAt) >= 0.65 then
                 local lead   = tonumber(getVal("autoshot_lead")) or 0.055
                 local aimPos = t.part.Position + (t.vel or Vector3.zero) * lead
                 local sPos, onScreen = WorldToScreen(aimPos)
