@@ -167,6 +167,8 @@ local DEFAULTS = {
     auto_snowglobe      = false,
     auto_lucky_snipe    = false,
     auto_afk_upgrade    = false,
+    skip_fade_anim      = false,
+    skip_egg_anim       = false,
     tp_stage_num        = 1,
 
     esp_on              = true,
@@ -224,6 +226,9 @@ local State = {
     lastSellAt     = 0,
     lastGunCheckAt = 0,
     lastAntiAfkAt  = 0,
+    lastCutsceneSkipAt = 0,
+    savedFadeBlack = nil,
+    savedFadeParent = nil,
     f8Held         = false,
     unloading      = false,
     kbAfk          = nil,
@@ -796,6 +801,37 @@ task.spawn(function()
                 mousemoverel(-1, 0)
             end
         end
+
+        -- Skip Area Fade (ScreenFade.Black)
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            local sf = pg:FindFirstChild("ScreenFade")
+            if getVal("skip_fade_anim") then
+                if sf then
+                    local blk = sf:FindFirstChild("Black")
+                    if blk then
+                        State.savedFadeBlack = blk
+                        State.savedFadeParent = sf
+                        pcall(function() blk.Parent = nil end)
+                    end
+                end
+            else
+                if State.savedFadeBlack and State.savedFadeParent and State.savedFadeParent.Parent then
+                    pcall(function() State.savedFadeBlack.Parent = State.savedFadeParent end)
+                    State.savedFadeBlack = nil
+                    State.savedFadeParent = nil
+                end
+            end
+
+            -- Auto-Skip Egg / Catch Cutscene
+            if getVal("skip_egg_anim") and isrbxactive() and (tick() - State.lastCutsceneSkipAt) >= 0.45 then
+                local hatchGui = pg:FindFirstChild("ShopHatch") or pg:FindFirstChild("ShotCutscene")
+                if hatchGui then
+                    State.lastCutsceneSkipAt = tick()
+                    mouse1click()
+                end
+            end
+        end
     end
 end)
 
@@ -1231,6 +1267,12 @@ local function destroyHub(isReload)
         _G.SFA_HUB_BOOT = nil
     end
 
+    pcall(function()
+        if State.savedFadeBlack and State.savedFadeParent and State.savedFadeParent.Parent then
+            State.savedFadeBlack.Parent = State.savedFadeParent
+        end
+    end)
+
     pcall(function() if State.kbAfk  then State.kbAfk:RemoveFromHotkey()  end end)
     pcall(function() if State.kbShot then State.kbShot:RemoveFromHotkey() end end)
 
@@ -1295,6 +1337,10 @@ UI.AddTab(TAB_NAME, function(tab)
         left:Toggle("afk_ext_auto_button", "External: Auto-Click Tap Button", DEFAULTS.afk_ext_auto_button)
         left:SliderFloat("afk_tap_delay", "Tap Interval (s)", 0.2, 5.0, DEFAULTS.afk_tap_delay, "%.1f")
         left:Toggle("anti_afk_on", "Anti-AFK Keep-Alive", DEFAULTS.anti_afk_on)
+        left:Toggle("skip_fade_anim", "Skip Area Fade Animation", DEFAULTS.skip_fade_anim)
+        left:Tip("Removes the black screen fade when entering/exiting ScopeLine")
+        left:Toggle("skip_egg_anim", "Auto-Skip Egg Cutscene", DEFAULTS.skip_egg_anim)
+        left:Tip("Auto-clicks through Egg Hatch / Catch cutscenes (Silent Mode skips automatically)")
 
         if isHybridMode() then
             left:Spacing()
