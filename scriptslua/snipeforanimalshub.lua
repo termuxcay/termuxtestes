@@ -146,8 +146,8 @@ local DEFAULTS = {
     autoshot_prio       = 0,
     autoshot_filter     = 0,
     autoshot_rarity     = 2,
-    autoshot_fov        = 650,
-    autoshot_fov_circle = false,
+    autoshot_fov        = 450,
+    autoshot_fov_circle = true,
     autoshot_hit_px     = 32,
     autoshot_smooth     = 0.70,
     autoshot_lead       = 0.055,
@@ -616,7 +616,7 @@ local function pickTarget(sticky)
     for i = 1, #list do
         local e = list[i]
         local cd = State.recentlyShot[e.herdId]
-        if e.inRange and e.part and e.part.Parent and (not cd or (now - cd) > 4.5) and matchesFilter(e.tier, fMode, rIdx) then
+        if e.inRange and e.part and e.part.Parent and e.z > (camPos.Z + 6) and (not cd or (now - cd) > 4.5) and matchesFilter(e.tier, fMode, rIdx) then
             local score
             if prio == 0 then
                 score = e.value
@@ -1078,24 +1078,18 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
                             State.recentlyShot[t.herdId] = tick()
                             State.shotCount = State.shotCount + 1
                             State.status = string.format("Aim Shot [%s S%d] %s", t.tier, t.stage, t.name)
-                            mouse1click()
+                            task.spawn(function()
+                                mouse1press()
+                                task.wait(0.04)
+                                mouse1release()
+                            end)
                         end
                     elseif dist2D <= fovRadius then
-                        local mx = math.clamp(dx * gain, -130, 130)
-                        local my = math.clamp(dy * gain, -130, 130)
+                        local mx = math.clamp(dx * gain, -90, 90)
+                        local my = math.clamp(dy * gain, -90, 90)
                         if math.abs(mx) >= 1 or math.abs(my) >= 1 then
                             mousemoverel(mx, my)
                         end
-                    end
-                else
-                    local rel   = camCF:PointToObjectSpace(aimPos)
-                    local yaw   = math.atan2(rel.X, -rel.Z)
-                    local horiz = math.sqrt(rel.X * rel.X + rel.Z * rel.Z)
-                    local pitch = math.atan2(rel.Y, math.max(horiz, 0.001))
-                    local mx    = math.clamp(yaw * 950 * gain, -130, 130)
-                    local my    = math.clamp(-pitch * 950 * gain, -130, 130)
-                    if math.abs(mx) >= 1 or math.abs(my) >= 1 then
-                        mousemoverel(mx, my)
                     end
                 end
             end
