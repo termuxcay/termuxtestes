@@ -148,11 +148,11 @@ local DEFAULTS = {
     autoshot_rarity     = 2,
     autoshot_fov        = 650,
     autoshot_fov_circle = false,
-    autoshot_hit_px     = 24,
+    autoshot_hit_px     = 32,
     autoshot_smooth     = 0.70,
     autoshot_lead       = 0.055,
     autoshot_delay      = 0.75,
-    autoshot_auto_tp    = false,
+    autoshot_auto_tp    = true,
     autoshot_exit_off   = true,
     autoshot_auto_scope = true,
     autoshot_hud        = true,
@@ -872,7 +872,15 @@ task.spawn(function()
                         task.wait(0.10)
                     end
                 else
-                    State.status = "No In-Range Target"
+                    local fMode = getVal("autoshot_filter") or 0
+                    local rName = RARITIES[(getVal("autoshot_rarity") or 0) + 1] or "Common"
+                    if fMode == 0 then
+                        State.status = string.format("No Target in Range (Z<%d)", math.floor(State.maxRangeZ))
+                    elseif fMode == 1 then
+                        State.status = string.format("No %s in Range (Z<%d)", rName, math.floor(State.maxRangeZ))
+                    else
+                        State.status = string.format("No %s+ in Range (Z<%d)", rName, math.floor(State.maxRangeZ))
+                    end
                     task.wait(0.25)
                 end
             else
@@ -1054,10 +1062,11 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
                 local lead   = tonumber(getVal("autoshot_lead")) or 0.055
                 local aimPos = t.part.Position + (t.vel or Vector3.zero) * lead
                 local sPos, onScreen = WorldToScreen(aimPos)
-                local delay  = math.max(0.45, tonumber(getVal("autoshot_delay")) or 0.75)
-                local smooth = tonumber(getVal("autoshot_smooth")) or 0.70
-                local hitPx  = tonumber(getVal("autoshot_hit_px")) or 24
-                local gain   = math.clamp(smooth * dtScale, 0.05, 1.0)
+                local delay    = math.max(0.45, tonumber(getVal("autoshot_delay")) or 0.75)
+                local smooth   = tonumber(getVal("autoshot_smooth")) or 0.70
+                local hitPx    = tonumber(getVal("autoshot_hit_px")) or 32
+                local fovScale = math.clamp((Camera.FieldOfView or 70) / 70, 0.15, 1.5)
+                local gain     = math.clamp(smooth * dtScale * fovScale, 0.04, 1.0)
 
                 if onScreen then
                     local dx, dy = sPos.X - cx, sPos.Y - cy
@@ -1098,7 +1107,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
         local cGain  = math.max(0, math.floor(caught - State.initialCaught))
         local mGain  = math.max(0, money - State.initialMoney)
         local t = State.activeTarget
-        local tStr = t and string.format("[%s S%d] %s", t.tier, t.stage, t.name) or "Scanning..."
+        local tStr = t and string.format("[%s S%d] %s", t.tier, t.stage, t.name) or State.status
         local mStr = (shotMode == 0) and (isHybridMode() and "Legit" or "Legit/Ext") or "Silent"
         hudText.Text = string.format(
             "AUTO SHOT (%s) | %s | Shots: %d | Caught: +%d | +$%s | [F8] Exit",
@@ -1254,23 +1263,37 @@ end
 _G.SFA_HUB_STOP = destroyHub
 
 UI.AddTab(TAB_NAME, function(tab)
-    local left = tab:Section("Automation " .. HUB_VERSION, "Left", { "Mode & AFK", "Auto Shot", "Farm & Hybrid", "Teleports" }, 465)
+    local left = tab:Section("Automation " .. HUB_VERSION, "Left", { "Main", "Aim & Filter", "Farm (Hybrid)", "Teleports" }, 465)
 
     if left.page == 0 then
-        left:Combo("exec_mode", "Execution Mode", EXEC_MODES, DEFAULTS.exec_mode)
-        left:Tip("Select 'With HybridMode' only when Matcha Hybrid Mode is enabled")
+        left:Combo("exec_mode", "1. Execution Mode", EXEC_MODES, DEFAULTS.exec_mode)
+        left:Tip("Use 'With HybridMode' only if Hybrid Mode is ON in Matcha")
         left:Spacing()
 
-        left:Toggle("afk_tap_on", "Auto Click Tap x2", DEFAULTS.afk_tap_on)
+        left:Toggle("autoshot_on", "2. Auto Shot Animals", DEFAULTS.autoshot_on)
+        local skb = left:Keybind("autoshot_kb", VK_F7, "toggle")
+        skb:AddToHotkey("Auto Shot", "autoshot_on")
+        State.kbShot = skb
+        left:Tip("Press F7 to start/stop | F8 to exit ScopeLine")
+
+        left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, DEFAULTS.autoshot_mode)
+        if not isHybridMode() and getVal("autoshot_mode") == 1 then
+            left:Text("Silent Remote needs HybridMode -> using Legit.")
+        end
+        left:Toggle("autoshot_auto_tp", "Auto Go to ScopeLine", DEFAULTS.autoshot_auto_tp)
+        left:Toggle("autoshot_exit_off", "Auto Exit Scope When Off", DEFAULTS.autoshot_exit_off)
+        left:Spacing()
+
+        left:Toggle("afk_tap_on", "3. Auto Click Tap x2", DEFAULTS.afk_tap_on)
         local kb = left:Keybind("afk_tap_kb", VK_F6, "toggle")
         kb:AddToHotkey("Auto Tap x2", "afk_tap_on")
         State.kbAfk = kb
-        left:Tip("Hybrid: fires AfkBoost remote | No Hybrid: external mouse click")
+        left:Tip("Press F6 to toggle | Hybrid uses Remote, External clicks button")
 
         left:Toggle("afk_tap_only_afk", "Only While AFK Training", DEFAULTS.afk_tap_only_afk)
         left:Toggle("afk_tap_smart", "Smart Refresh (<5s)", DEFAULTS.afk_tap_smart)
-        left:Toggle("afk_ext_auto_button", "External: Auto-Aim Tap Button", DEFAULTS.afk_ext_auto_button)
-        left:SliderFloat("afk_tap_delay", "Interval (s)", 0.2, 5.0, DEFAULTS.afk_tap_delay, "%.1f")
+        left:Toggle("afk_ext_auto_button", "External: Auto-Click Tap Button", DEFAULTS.afk_ext_auto_button)
+        left:SliderFloat("afk_tap_delay", "Tap Interval (s)", 0.2, 5.0, DEFAULTS.afk_tap_delay, "%.1f")
         left:Toggle("anti_afk_on", "Anti-AFK Keep-Alive", DEFAULTS.anti_afk_on)
 
         if isHybridMode() then
@@ -1283,40 +1306,23 @@ UI.AddTab(TAB_NAME, function(tab)
                     end
                 end)
             end)
-            left:Button("Upgrade AFK Dummy Once", function()
-                task.spawn(function() fireRemote("AfkUpgrade") end)
-            end)
             left:Button("Max Scope Power (100%)", function()
                 task.spawn(function() fireRemote("ScopeUse", 1) end)
             end)
-        else
-            left:Spacing()
-            left:Text("Remote buttons hidden (No HybridMode).")
         end
 
     elseif left.page == 1 then
-        left:Toggle("autoshot_on", "Auto Shot Animals", DEFAULTS.autoshot_on)
-        local skb = left:Keybind("autoshot_kb", VK_F7, "toggle")
-        skb:AddToHotkey("Auto Shot", "autoshot_on")
-        State.kbShot = skb
-        left:Tip("F7 toggles Auto Shot; F8 exits ScopeLine and unlocks camera")
-
-        left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, DEFAULTS.autoshot_mode)
-        if not isHybridMode() and getVal("autoshot_mode") == 1 then
-            left:Text("Silent Remote requires HybridMode -> using Legit.")
-        end
-        left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, DEFAULTS.autoshot_prio)
         left:Combo("autoshot_filter", "Rarity Filter", FILTER_MODES, DEFAULTS.autoshot_filter)
+        left:Tip("All = any animal | Selected Only = exact | Min & Above = selected or higher")
         left:Combo("autoshot_rarity", "Target Rarity", RARITIES, DEFAULTS.autoshot_rarity)
-        left:Toggle("autoshot_auto_tp", "Auto TP to ScopeLine", DEFAULTS.autoshot_auto_tp)
-        left:Toggle("autoshot_exit_off", "Auto Exit Scope When Off", DEFAULTS.autoshot_exit_off)
+        left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, DEFAULTS.autoshot_prio)
         if isHybridMode() then
             left:Toggle("autoshot_auto_scope", "Auto Max Scope Power", DEFAULTS.autoshot_auto_scope)
         end
         left:Toggle("autoshot_hud", "Show Auto Shot HUD", DEFAULTS.autoshot_hud)
         left:Toggle("autoshot_fov_circle", "Draw Aim FOV Circle", DEFAULTS.autoshot_fov_circle)
         left:SliderInt("autoshot_fov", "Aim FOV Radius (px)", 80, 1000, DEFAULTS.autoshot_fov)
-        left:SliderInt("autoshot_hit_px", "Trigger Radius (px)", 10, 50, DEFAULTS.autoshot_hit_px)
+        left:SliderInt("autoshot_hit_px", "Trigger Hitbox (px)", 10, 50, DEFAULTS.autoshot_hit_px)
         left:SliderFloat("autoshot_smooth", "Aim Smoothness", 0.15, 1.00, DEFAULTS.autoshot_smooth, "%.2f")
         left:SliderFloat("autoshot_lead", "Velocity Lead (s)", 0.00, 0.15, DEFAULTS.autoshot_lead, "%.3f")
         left:SliderFloat("autoshot_delay", "Shot Cooldown (s)", 0.35, 3.0, DEFAULTS.autoshot_delay, "%.2f")
@@ -1343,13 +1349,14 @@ UI.AddTab(TAB_NAME, function(tab)
             end)
         else
             left:Text("HybridMode is OFF (External Mode).")
-            left:Text("Remote economy & auto-claim features")
-            left:Text("require Matcha HybridMode enabled.")
+            left:Text("To use Auto Farm, Auto Buy, Auto Claim:")
+            left:Text("1. Turn ON Hybrid Mode in Matcha.")
+            left:Text("2. Select 'With HybridMode' in Main tab.")
             left:Spacing()
-            left:Text("Available in External Mode:")
-            left:Text("- Legit Aimbot + Velocity Lead")
-            left:Text("- External AFK Auto-Tapper")
-            left:Text("- Rarity & Value ESP + Target Line")
+            left:Text("Working right now in External Mode:")
+            left:Text("- Auto Shot (Legit Aim + Click)")
+            left:Text("- External AFK Tap x2")
+            left:Text("- Rarity & Value ESP")
             left:Text("- All Pad & Stage Teleports")
         end
 
