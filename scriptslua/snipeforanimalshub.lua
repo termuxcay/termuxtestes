@@ -455,8 +455,6 @@ local function getStageCash(stage)
     return STAGE_CASH[#STAGE_CASH] * (6.4 ^ math.max(0, stage - #STAGE_CASH))
 end
 
-State.mappedCount = syncRaritiesFromIndex()
-State.lastIndexSync = tick()
 State.maxRangeZ = computeMaxRangeZ()
 
 local function saveConfig()
@@ -792,12 +790,10 @@ task.spawn(function()
 
         if getVal("anti_afk_on") and (tick() - State.lastAntiAfkAt) >= 45 then
             State.lastAntiAfkAt = tick()
-            if isHybridMode() then
-                fireRemote("IdleReconnect")
-            elseif isrbxactive() then
-                keypress(0x20)
-                task.wait(0.05)
-                keyrelease(0x20)
+            if isrbxactive() then
+                mousemoverel(1, 0)
+                task.wait(0.03)
+                mousemoverel(-1, 0)
             end
         end
     end
@@ -949,7 +945,7 @@ task.spawn(function()
 end)
 
 -- Preallocated Drawing pool for ESP + HUD + FOV Circle + Crosshair + Target Line
-local MAX_ESP_SLOTS = 60
+local MAX_ESP_SLOTS = 45
 local espPool = {}
 
 for i = 1, MAX_ESP_SLOTS do
