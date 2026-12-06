@@ -1085,8 +1085,10 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
                             end)
                         end
                     elseif dist2D <= fovRadius then
-                        local mx = math.clamp(dx * gain, -90, 90)
-                        local my = math.clamp(dy * gain, -90, 90)
+                        -- In Roblox LockCenter, 1 mickey rotates ~5-7px on screen; 0.14x prevents overshooting into walls/ground.
+                        local legGain = math.clamp(smooth * 0.14 * dtScale * fovScale, 0.02, 0.25)
+                        local mx = math.clamp(dx * legGain, -24, 24)
+                        local my = math.clamp(dy * legGain, -24, 24)
                         if math.abs(mx) >= 1 or math.abs(my) >= 1 then
                             mousemoverel(mx, my)
                         end
@@ -1271,9 +1273,12 @@ UI.AddTab(TAB_NAME, function(tab)
         State.kbShot = skb
         left:Tip("Press F7 to start/stop | F8 to exit ScopeLine")
 
-        left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, DEFAULTS.autoshot_mode)
-        if not isHybridMode() and getVal("autoshot_mode") == 1 then
-            left:Text("Silent Remote needs HybridMode -> using Legit.")
+        if isHybridMode() then
+            left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, DEFAULTS.autoshot_mode)
+            left:Tip("Legit = aims & clicks | Silent = invisible remote shot (no mouse pull)")
+        else
+            left:Text("Shot Mode: Legit Aim + Click (External)")
+            left:Tip("Silent Mode is only available with 'With HybridMode' enabled")
         end
         left:Toggle("autoshot_auto_tp", "Auto Go to ScopeLine", DEFAULTS.autoshot_auto_tp)
         left:Toggle("autoshot_exit_off", "Auto Exit Scope When Off", DEFAULTS.autoshot_exit_off)
