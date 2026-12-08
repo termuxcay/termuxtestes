@@ -1,4 +1,4 @@
--- Snipe For Animals Hub v3.0 (Matcha LuaVM)
+-- Snipe For Animals Hub v3.2 (Matcha LuaVM)
 -- https://raw.githubusercontent.com/termuxcay/termuxtestes/main/scriptslua/snipeforanimalshub.lua
 
 local Players           = game:GetService("Players")
@@ -10,7 +10,7 @@ local LocalPlayer = Players.LocalPlayer
 local Camera      = workspace.CurrentCamera
 
 local TAB_NAME    = "Snipe For Animals Hub"
-local HUB_VERSION = "v3.0"
+local HUB_VERSION = "v3.2"
 local CONFIG_FILE = "snipe_for_animals_hub_v3.json"
 local VK_F6 = 0x75
 local VK_F7 = 0x76
@@ -45,7 +45,6 @@ local STAGE_CASH = {
     190000000000,1200000000000,8000000000000,51000000000000
 }
 
-local FARM_PRICES = { [2]=20000,[3]=40000000,[4]=50000000000,[5]=30000000000000,[6]=1e16 }
 
 local GUN_CATALOG = {
     {id=1,price=0},{id=2,price=30},{id=3,price=2000},{id=4,price=25000},
@@ -103,9 +102,7 @@ local FILTER_MODES = { "All", "Selected Only", "Min & Above" }
 local POS_SCOPELINE  = Vector3.new(0,4,24)
 local POS_SCOPE_EXIT = Vector3.new(0,4,-8)
 local POS_GUNSHOP    = Vector3.new(-64.48,4,8.99)
-local POS_SELLPAD    = Vector3.new(57.48,4,8.99)
 local POS_FREECHEST  = Vector3.new(-44.19,4,17.19)
-local POS_QUESTGIVER = Vector3.new(39.16,4,18.33)
 
 local DEFAULTS = {
     exec_mode           = 0,
@@ -126,32 +123,24 @@ local DEFAULTS = {
     autoshot_exit_off   = true,
     autoshot_auto_scope = true,
     autoshot_hud        = true,
-    autoshot_multi_shot = false,
     autoshot_aim_dot    = true,
 
     -- AFK
     afk_tap_on          = false,
     afk_tap_only_afk    = false,
-    afk_tap_smart       = false,
     afk_tap_delay       = 0.8,
-    afk_ext_auto_button = true,
     anti_afk_on         = false,
     skip_fade_anim      = false,
     skip_egg_anim       = false,
 
     -- Farm (Hybrid only)
-    auto_equip_best     = true,
     auto_farm_upgrade   = false,
     auto_buy_gun        = false,
     auto_freechest      = false,
     auto_offline        = false,
     auto_bounty         = false,
-    auto_sell_all       = false,
-    auto_snowglobe      = false,
     auto_lucky_snipe    = false,
     auto_afk_upgrade    = false,
-    auto_quest          = false,
-    scope_max_force     = false,
 
     -- Teleports
     tp_stage_num        = 1,
@@ -167,7 +156,6 @@ local DEFAULTS = {
     esp_value           = true,
     esp_tracers         = false,
     esp_target_line     = true,
-    esp_crosshair       = false,
     esp_max_dist        = 1800,
 }
 
@@ -193,9 +181,8 @@ local State = {
     clickCount      = 0,
     shotCount       = 0,
     sessionStart    = tick(),
-    initialCaught   = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0,
-    initialMoney    = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Money")) or 0,
-    lastCaught      = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0,
+    baseSnipe       = nil,
+    lastSnipe       = 0,
     status          = "Idle",
     herd            = {},
     posHistory      = {},
@@ -207,14 +194,12 @@ local State = {
     didMaxScope     = false,
     scopeSettleAt   = 0,
     lastClickAt     = 0,
-    lastEquipAt     = 0,
-    lastSellAt      = 0,
+    lastFarmUpAt    = 0,
     lastGunCheckAt  = 0,
     lastAntiAfkAt   = 0,
     lastAfkBoostAt  = 0,
     lastCutsceneAt  = 0,
     lastScopeForce  = 0,
-    lastQuestAt     = 0,
     savedFadeBlack  = nil,
     savedFadeParent = nil,
     f8Held          = false,
@@ -224,9 +209,9 @@ local State = {
     shotTimes       = {},
     uiStatText = {
         stateLine = "State: Roaming",
-        boostLine = "x2 Boost: OFF",
-        moneyLine = "Money: $0 | Range: 0 (Z 124)",
-        farmLine  = "Farm Lv.1 | Caught: 0",
+        boostLine = "x2 Tap: OFF",
+        moneyLine = "Earning: ?",
+        farmLine  = "Snipes: 0",
         modeLine  = "Mode: No HybridMode (External)",
     },
 }
@@ -281,10 +266,24 @@ local function teleportTo(pos)
     end)
 end
 
+-- Player attributes are unreadable in Matcha (always nil): derive state from leaderstats/position.
+local function getLeader(name)
+    local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
+    local v = ls and ls:FindFirstChild(name)
+    return v and v.Value
+end
+
+local function isOnScopeLine()
+    local hrp = getHRP()
+    if not hrp then return false end
+    local ok, p = pcall(function() return hrp.Position end)
+    return ok and p ~= nil and (p - POS_SCOPELINE).Magnitude <= 8
+end
+
 local function exitScopeLine()
     State.activeTarget  = nil
     State.didMaxScope   = false
-    local onLine = LocalPlayer and (LocalPlayer:GetAttribute("OnScopeLine") == true)
+    local onLine = isOnScopeLine()
     local inScopeCam = Camera and Camera.CFrame.Position.Z > 15
     if not onLine and not inScopeCam then return false end
     local dest = POS_SCOPE_EXIT
@@ -308,17 +307,13 @@ local function enterScopeLine()
             State.preScopePos = p
         end
     end
-    if LocalPlayer:GetAttribute("AfkTraining") == true and isHybridMode() then
-        fireRemote("AfkLeave")
-        task.wait(0.25)
-    end
     for _ = 1, 6 do
         if not isAlive() then return false end
-        if LocalPlayer:GetAttribute("OnScopeLine") == true then return true end
+        if isOnScopeLine() then return true end
         teleportTo(POS_SCOPELINE)
         task.wait(0.35)
     end
-    return (LocalPlayer:GetAttribute("OnScopeLine") == true)
+    return isOnScopeLine()
 end
 
 local function getMyFarmPos()
@@ -343,7 +338,7 @@ local function computeMaxRangeZ()
         local ok, pos = pcall(function() return wall.Position end)
         if ok and pos and pos.Z > 24 then return pos.Z end
     end
-    local zoom = LocalPlayer and tonumber(LocalPlayer:GetAttribute("ScopeZoom")) or 1
+    local zoom = 1
     return 124 + math.max(zoom - 1, 0) * 20
 end
 
@@ -483,58 +478,26 @@ local function buyBestGunsAndReturn(silent)
     local hrp = getHRP()
     if not (LocalPlayer and hrp) then return end
 
-    local money      = tonumber(LocalPlayer:GetAttribute("Money")) or 0
-    local ownedRaw   = LocalPlayer:GetAttribute("OwnedGuns")
-    local currentGun = tonumber(LocalPlayer:GetAttribute("GunId")) or 1
-
-    local owned = {}
-    if type(ownedRaw) == "string" and ownedRaw ~= "" then
-        local ok, arr = pcall(function() return HttpService:JSONDecode(ownedRaw) end)
-        if ok and type(arr) == "table" then
-            for _, gid in ipairs(arr) do owned[tonumber(gid) or 0] = true end
-        end
-    end
-
-    local canBuy = false
-    local simMoney = money
-    for _, g in ipairs(GUN_CATALOG) do
-        if not owned[g.id] and g.price > 0 and simMoney >= g.price then
-            canBuy = true
-            simMoney = simMoney - g.price
-        end
-    end
-
-    local bestOwned = currentGun
-    for _, g in ipairs(GUN_CATALOG) do
-        if owned[g.id] and g.id > bestOwned then bestOwned = g.id end
-    end
-
-    if (not canBuy) and bestOwned <= currentGun then return end
-
+    -- Money/OwnedGuns/GunId are unreadable here: buy every id blindly (server rejects what we can't afford), then equip low->high so the last accepted equip is the best owned.
     local oldPos = hrp.Position
     teleportTo(POS_GUNSHOP)
     task.wait(0.35)
 
+    local maxId = 1
     for _, g in ipairs(GUN_CATALOG) do
-        if not owned[g.id] and money >= g.price and g.price > 0 then
+        if g.id > maxId then maxId = g.id end
+        if g.price > 0 then
             fireRemote("GunShopBuy", g.id)
-            money = money - g.price
-            owned[g.id] = true
-            task.wait(0.12)
+            task.wait(0.1)
         end
     end
-
-    local bestId = currentGun
-    for _, g in ipairs(GUN_CATALOG) do
-        if owned[g.id] and g.id > bestId then bestId = g.id end
-    end
-    if bestId > currentGun then
-        fireRemote("GunShopEquip", bestId)
-        task.wait(0.15)
+    for id = 1, maxId do
+        fireRemote("GunShopEquip", id)
+        task.wait(0.05)
     end
 
     teleportTo(oldPos + Vector3.new(0,1.5,0))
-    State.status = "Best Gun Synced (#"..tostring(bestId)..")"
+    State.status = "Gun Shop Synced"
     if not silent then
         pcall(function() notify(TAB_NAME, "Best gun synced.", 2.5) end)
     end
@@ -576,7 +539,7 @@ local function isTargetValid(t, fMode, rIdx)
     return ok and pos and pos.Z < State.maxRangeZ
 end
 
-local function pickTarget(sticky)
+local function pickTarget(sticky, ignoreRange)
     local fMode = getVal("autoshot_filter") or 0
     local rIdx  = getVal("autoshot_rarity") or 0
     local prio  = getVal("autoshot_prio") or 0
@@ -598,8 +561,8 @@ local function pickTarget(sticky)
     for i = 1, #State.herd do
         local e = State.herd[i]
         local cd = State.recentlyShot[e.herdId]
-        if e.inRange and e.part and e.part.Parent
-           and e.z > (camPos.Z + 6)
+        if (ignoreRange or (e.inRange and e.z > (camPos.Z + 6)))
+           and e.part and e.part.Parent
            and (not cd or (now-cd) > 4.5)
            and matchesFilter(e.tier, fMode, rIdx) then
             local score
@@ -700,20 +663,15 @@ task.spawn(function()
         State.herd = out
 
         if LocalPlayer then
-            local isAfk   = (LocalPlayer:GetAttribute("AfkTraining") == true)
-            local onLine  = (LocalPlayer:GetAttribute("OnScopeLine") == true)
-            local boost   = math.floor((tonumber(LocalPlayer:GetAttribute("AfkBoostUntil")) or 0) - os.time())
-            local range   = tonumber(LocalPlayer:GetAttribute("ScopePoints")) or 0
-            local money   = tonumber(LocalPlayer:GetAttribute("Money")) or 0
-            local caught  = tonumber(LocalPlayer:GetAttribute("Caught")) or 0
-            local farmLvl = tonumber(LocalPlayer:GetAttribute("FarmLevel")) or 1
-            local nxtFarm = FARM_PRICES[farmLvl+1]
+            local snipes  = tonumber(getLeader("Snipe")) or 0
+            if State.baseSnipe == nil then State.baseSnipe = snipes end
+            local tapAgo  = tick() - State.lastAfkBoostAt
 
             State.uiStatText.modeLine  = "Mode: "..(isHybridMode() and "With HybridMode (Remotes)" or "No HybridMode (External)")
-            State.uiStatText.stateLine = "State: "..(isAfk and "AFK" or (onLine and "ScopeLine" or "Roaming"))
-            State.uiStatText.boostLine = boost > 0 and string.format("x2 Boost: %ds",boost) or "x2 Boost: OFF"
-            State.uiStatText.moneyLine = string.format("Money: $%s | Range: %s (Z %d)", shortNumber(money), shortNumber(range), math.floor(maxZ))
-            State.uiStatText.farmLine  = string.format("Farm Lv.%d (%s) | Caught: %d", farmLvl, nxtFarm and ("$"..shortNumber(nxtFarm)) or "MAX", math.floor(caught))
+            State.uiStatText.stateLine = "State: "..(isOnScopeLine() and "ScopeLine" or "Roaming")
+            State.uiStatText.boostLine = (getVal("afk_tap_on") and tapAgo < 5) and string.format("x2 Tap: ON (%d taps)", State.clickCount) or "x2 Tap: OFF"
+            State.uiStatText.moneyLine = string.format("Earning: %s | Range Z %d", tostring(getLeader("Earning") or "?"), math.floor(maxZ))
+            State.uiStatText.farmLine  = string.format("Snipes: %s (+%d this session)", shortNumber(snipes), math.floor(snipes - State.baseSnipe))
         end
 
         task.wait(0.15)
@@ -724,38 +682,24 @@ end)
 -- AUTO TAP 2x  |  ANTI-AFK  |  SKIP FADE
 -- ============================================================
 
+-- Hybrid fires every tick on purpose: the old 30s "smart" gate made x2 fire only once.
 local function tickAfkTap()
-    if not (getVal("afk_tap_on") and LocalPlayer) then return end
-
-    local interval = math.max(0.2, tonumber(getVal("afk_tap_delay")) or 0.8)
-    local btnPos   = findExternalAfkButton()  -- cached once per tick
-
-    if getVal("afk_tap_only_afk") and not btnPos then return end
-
     if isHybridMode() then
-        local smart = getVal("afk_tap_smart")
-        local rem   = 30 - (tick() - State.lastAfkBoostAt)
-        if smart and rem > 1 then
-            State.status = string.format("x2 Active (%ds)", math.max(0, math.floor(rem)))
-        elseif fireRemote("AfkBoost") then
+        if fireRemote("AfkBoost") then
             State.lastAfkBoostAt = tick()
             State.clickCount     = State.clickCount + 1
             State.status         = "AfkBoost Fired"
         end
-    else
-        if not isrbxactive() then
-            State.status = "Focus Roblox"
-            return
-        end
-        if getVal("afk_ext_auto_button") and btnPos then
-            mousemoveabs(btnPos.X, btnPos.Y)
-        end
-        mouse1click()
-        State.lastAfkBoostAt = tick()
-        State.clickCount     = State.clickCount + 1
-        State.status         = "AFK Tap Click"
+        return
     end
-    task.wait(interval)
+    local btnPos = findExternalAfkButton()
+    if getVal("afk_tap_only_afk") and not btnPos then State.status = "Waiting AFK UI" return end
+    if not isrbxactive() then State.status = "Focus Roblox" return end
+    if btnPos then mousemoveabs(btnPos.X, btnPos.Y) end
+    mouse1click()
+    State.lastAfkBoostAt = tick()
+    State.clickCount     = State.clickCount + 1
+    State.status         = "AFK Tap Click"
 end
 
 local function tickAntiFade()
@@ -787,8 +731,13 @@ end
 
 task.spawn(function()
     while isAlive() do
-        tickAfkTap()
+        if getVal("afk_tap_on") and LocalPlayer then tickAfkTap() end
+        task.wait(math.max(0.1, tonumber(getVal("afk_tap_delay")) or 0.8))
+    end
+end)
 
+task.spawn(function()
+    while isAlive() do
         if getVal("anti_afk_on") and (tick()-State.lastAntiAfkAt) >= 45 then
             State.lastAntiAfkAt = tick()
             if isrbxactive() then
@@ -819,15 +768,6 @@ task.spawn(function()
 
         local autoOn = getVal("autoshot_on")
 
-        -- BUG FIX v2: was edge-triggered (only fired when toggle just turned on).
-        -- Now: if auto_tp is on and not on scope line, always try to enter.
-        if getVal("autoshot_auto_tp") and LocalPlayer
-           and LocalPlayer:GetAttribute("OnScopeLine") ~= true
-           and not autoOn then
-            -- Only auto-TP when shot is off (shot worker handles it when on)
-            -- intentional: avoids double-enter
-        end
-
         if State.wasAutoShot and not autoOn then
             State.activeTarget = nil
             State.didMaxScope  = false
@@ -840,7 +780,10 @@ task.spawn(function()
         State.wasAutoShot = autoOn
 
         if autoOn and LocalPlayer then
-            local onLine = (LocalPlayer:GetAttribute("OnScopeLine") == true)
+            local requestedMode = getVal("autoshot_mode") or 0
+            local effectiveMode = (requestedMode == 1 and isHybridMode()) and 1 or 0
+            -- Silent hits server-side regardless of where the player stands.
+            local onLine = (effectiveMode == 1) or isOnScopeLine()
 
             if not onLine then
                 State.didMaxScope = false
@@ -849,7 +792,7 @@ task.spawn(function()
                         State.status = "TP -> ScopeLine"
                         task.wait(0.6)
                     end
-                    onLine = (LocalPlayer:GetAttribute("OnScopeLine") == true)
+                    onLine = isOnScopeLine()
                 end
             end
 
@@ -863,15 +806,13 @@ task.spawn(function()
                 end
 
                 -- Force scope recharge periodically
-                if isHybridMode() and getVal("scope_max_force") and (tick()-State.lastScopeForce) >= 8 then
+                if isHybridMode() and getVal("autoshot_auto_scope") and (tick()-State.lastScopeForce) >= 8 then
                     State.lastScopeForce = tick()
                     fireRemote("ScopeUse", 1)
                 end
 
-                local requestedMode = getVal("autoshot_mode") or 0
-                local effectiveMode = (requestedMode == 1 and isHybridMode()) and 1 or 0
-                local delay  = math.max(0.35, tonumber(getVal("autoshot_delay")) or 0.75)
-                local target = pickTarget(effectiveMode == 0)
+                local delay  = math.max(0.2, tonumber(getVal("autoshot_delay")) or 0.75)
+                local target = pickTarget(effectiveMode == 0, effectiveMode == 1)
                 State.activeTarget = target
 
                 if target then
@@ -883,26 +824,10 @@ task.spawn(function()
                             local aimPos  = pos + (target.vel or Vector3.zero) * lead
                             State.recentlyShot[target.herdId] = tick()
                             fireRemote("ShotFx", aimPos)
-                            if fireRemote("HerdShoot", target.herdId) then
+                            if fireRemote("HerdShoot", target.herdId, getVal("auto_lucky_snipe") == true) then
                                 State.shotCount = State.shotCount + 1
                                 State.shotTimes[#State.shotTimes+1] = tick()
                                 State.status = string.format("Silent [%s S%d] %s", target.tier, target.stage, target.name)
-                                -- Multi-shot: immediately try next best target
-                                if getVal("autoshot_multi_shot") then
-                                    local t2 = pickTarget(false)
-                                    if t2 then
-                                        local ok2, pos2 = pcall(function() return t2.part.Position end)
-                                        if ok2 and pos2 then
-                                            local aimPos2 = pos2 + (t2.vel or Vector3.zero) * lead
-                                            fireRemote("ShotFx", aimPos2)
-                                            if fireRemote("HerdShoot", t2.herdId) then
-                                                State.recentlyShot[t2.herdId] = tick()
-                                                State.shotCount = State.shotCount + 1
-                                                State.shotTimes[#State.shotTimes+1] = tick()
-                                            end
-                                        end
-                                    end
-                                end
                             end
                         end
                         task.wait(delay)
@@ -941,21 +866,17 @@ end)
 task.spawn(function()
     while isAlive() do
         if isHybridMode() then pcall(function()
-            local now       = tick()
-            local curCaught = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0
-            local caughtNew = curCaught > State.lastCaught
-            State.lastCaught = curCaught
-
-            if getVal("auto_equip_best") and (caughtNew or (now-State.lastEquipAt) >= 10) then
-                State.lastEquipAt = now
-                fireRemote("EggAction", "EquipBest")
+            local now = tick()
+            local snipe = tonumber(getLeader("Snipe"))
+            if snipe then
+                if not State.baseSnipe then State.baseSnipe = snipe end
+                State.lastSnipe = snipe
             end
 
-            if getVal("auto_farm_upgrade") and LocalPlayer then
-                local lvl  = tonumber(LocalPlayer:GetAttribute("FarmLevel")) or 1
-                local cost = FARM_PRICES[lvl+1]
-                local cash = tonumber(LocalPlayer:GetAttribute("Money")) or 0
-                if cost and cash >= cost then fireRemote("FarmUpgrade") end
+            -- Money/FarmLevel attributes are unreadable: upgrade blind, server rejects if broke.
+            if getVal("auto_farm_upgrade") and (now-State.lastFarmUpAt) >= 6 then
+                State.lastFarmUpAt = now
+                fireRemote("FarmUpgrade")
             end
 
             if getVal("auto_buy_gun") and (now-State.lastGunCheckAt) >= 12 then
@@ -966,23 +887,9 @@ task.spawn(function()
             if getVal("auto_afk_upgrade")  then fireRemote("AfkUpgrade")              end
             if getVal("auto_freechest")    then fireRemote("FreeChestClaim")           end
             if getVal("auto_offline")      then fireRemote("OfflineEarnings","claim")  end
-            if getVal("auto_lucky_snipe")  then fireRemote("LuckySnipeSwitch")         end
 
             if getVal("auto_bounty") then
                 for i = 1, 3 do fireRemote("Bounty","Reward",i) end
-            end
-
-
-            if getVal("auto_sell_all") and (now-State.lastSellAt) >= 15 then
-                State.lastSellAt = now
-                fireRemote("EggAction","SellAll")
-            end
-
-            -- New: Auto Quest
-            if getVal("auto_quest") and (now-State.lastQuestAt) >= 5 then
-                State.lastQuestAt = now
-                fireRemote("QuestComplete")
-                fireRemote("QuestClaim")
             end
 
         end) end
@@ -1086,7 +993,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
     local fovRadius     = tonumber(getVal("autoshot_fov")) or 450
 
     -- Crosshair
-    if getVal("esp_crosshair") then
+    if autoOn and getVal("autoshot_aim_dot") then
         crosshairH.From = Vector2.new(cx-7,cy); crosshairH.To = Vector2.new(cx+7,cy); crosshairH.Visible = true
         crosshairV.From = Vector2.new(cx,cy-7); crosshairV.To = Vector2.new(cx,cy+7); crosshairV.Visible = true
     else
@@ -1106,8 +1013,8 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
     if autoOn and shotMode == 0 then
         local t = State.activeTarget
         if t and t.part and t.part.Parent and isrbxactive() and Camera then
-            local onLine = LocalPlayer and (LocalPlayer:GetAttribute("OnScopeLine") == true)
-            local delay  = math.max(0.45, tonumber(getVal("autoshot_delay")) or 0.75)
+            local onLine = isOnScopeLine()
+            local delay  = math.max(0.3, tonumber(getVal("autoshot_delay")) or 0.75)
 
             -- BUG FIX v2: removed hardcoded 0.65 gate that blocked aiming right after script load.
             -- Condition now only checks the user-configured delay.
@@ -1133,7 +1040,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
 
                     if dist2D <= hitPx then
                         if (tick()-State.lastClickAt) >= delay
-                        and (tick() - State.scopeSettleAt) >= 1.2 then
+                        and (tick() - State.scopeSettleAt) >= 0.3 then
                             -- Blocker: skip if a closer animal is at crosshair center
                             local blocked = false
                             local herd = State.herd
@@ -1143,7 +1050,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
                                     local ep, onScr = WorldToScreen(e.part.Position)
                                     if onScr then
                                         local ex, ey = ep.X - cx, ep.Y - cy
-                                        if math.sqrt(ex*ex+ey*ey) <= hitPx*1.5 and e.part.Position.Z < tZ then
+                                        if math.sqrt(ex*ex+ey*ey) <= hitPx*0.8 and e.part.Position.Z < tZ then
                                             blocked = true; break
                                         end
                                     end
@@ -1186,17 +1093,15 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
 
     -- Auto Shot HUD
     if autoOn and getVal("autoshot_hud") then
-        local caught = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Caught")) or 0
-        local money  = LocalPlayer and tonumber(LocalPlayer:GetAttribute("Money")) or 0
-        local cGain  = math.max(0, math.floor(caught - State.initialCaught))
-        local mGain  = math.max(0, money - State.initialMoney)
+        local sGain  = (State.lastSnipe and State.baseSnipe) and math.max(0, State.lastSnipe - State.baseSnipe) or 0
+        local earn   = tostring(getLeader("Earning") or "?")
         local t      = State.activeTarget
         local tStr   = t and string.format("[%s S%d] %s", t.tier, t.stage, t.name) or State.status
         local mStr   = (shotMode == 0) and (isHybridMode() and "Legit" or "Legit/Ext") or "Silent"
         local spm    = shotsPerMin()
         hudText.Text = string.format(
-            "AUTO SHOT (%s) | %s | Shots: %d (%d/min) | Caught: +%d | +$%s | [F8] Exit",
-            mStr, tStr, State.shotCount, spm, cGain, shortNumber(mGain)
+            "AUTO SHOT (%s) | %s | Shots: %d (%d/min) | Snipe: +%d | %s | [F8] Exit",
+            mStr, tStr, State.shotCount, spm, sGain, earn
         )
         hudText.Visible = true
     else
@@ -1356,53 +1261,74 @@ _G.SFA_HUB_STOP = destroyHub
 -- ============================================================
 
 UI.AddTab(TAB_NAME, function(tab)
-    -- LEFT: 4 pages
+    local hybrid = isHybridMode()
+
+    -- LEFT: paged automation
     local left = tab:Section("Automation "..HUB_VERSION, "Left",
-        { "Main", "Aim & Filter", "Farm (Hybrid)", "Teleports" }, 465)
+        { "Auto Shot", "Targeting", "Auto Tap x2", "Farm", "Teleports" }, 465)
 
-    -- PAGE 0: MAIN
+    -- PAGE 0: AUTO SHOT
     if left.page == 0 then
-        left:Combo("exec_mode", "1. Execution Mode", EXEC_MODES, DEFAULTS.exec_mode)
-        left:Tip("Use 'With HybridMode' only if Hybrid Mode is ON in Matcha")
-        left:Spacing()
-
-        left:Toggle("autoshot_on", "2. Auto Shot Animals", DEFAULTS.autoshot_on)
+        left:Toggle("autoshot_on", "Auto Shot Animals", DEFAULTS.autoshot_on)
         local skb = left:Keybind("autoshot_kb", VK_F7, "toggle")
         skb:AddToHotkey("Auto Shot", "autoshot_on")
         State.kbShot = skb
         left:Tip("F7 = toggle | F8 = exit ScopeLine")
-
-        if isHybridMode() then
+        left:Spacing()
+        if hybrid then
             left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, DEFAULTS.autoshot_mode)
-            left:Tip("Legit = aims & clicks | Silent = invisible remote (no mouse pull)")
-            left:Toggle("autoshot_multi_shot", "Multi-Shot (Silent: 2 targets/tick)", DEFAULTS.autoshot_multi_shot)
-            left:Toggle("scope_max_force", "Force Scope Full Every 8s", DEFAULTS.scope_max_force)
-            left:Tip("Keeps scope power maxed for maximum range")
+            left:Tip("Legit = moves mouse & clicks | Silent = remote shot, no mouse pull, no range limit")
+            left:Toggle("autoshot_auto_scope", "Auto Max Scope on Enter", DEFAULTS.autoshot_auto_scope)
+            left:Tip("Fires ScopeUse when you reach the ScopeLine")
         else
             left:Text("Shot Mode: Legit Aim + Click (External)")
-            left:Tip("Silent Mode requires 'With HybridMode'")
+            left:Tip("Silent mode needs 'With HybridMode' (right panel)")
         end
-
+        left:SliderFloat("autoshot_delay", "Shot Cooldown (s)", 0.2, 3.0, DEFAULTS.autoshot_delay, "%.2f")
+        left:Tip("Lower = faster. Below ~0.3s the server may drop shots")
+        left:Spacing()
         left:Toggle("autoshot_auto_tp", "Auto Go to ScopeLine", DEFAULTS.autoshot_auto_tp)
         left:Toggle("autoshot_exit_off", "Auto Exit Scope When Off", DEFAULTS.autoshot_exit_off)
-        left:Toggle("autoshot_aim_dot", "Show Aim Dot on Target", DEFAULTS.autoshot_aim_dot)
-        left:Spacing()
+        left:Toggle("autoshot_aim_dot", "Aim Dot + Crosshair", DEFAULTS.autoshot_aim_dot)
+        left:Toggle("autoshot_hud", "Show Auto Shot HUD", DEFAULTS.autoshot_hud)
+        if hybrid then
+            left:Spacing()
+            left:Button("Max Scope Power Now", function()
+                task.spawn(function() fireRemote("ScopeUse", 1) end)
+            end)
+        end
 
-        left:Toggle("afk_tap_on", "3. Auto Click Tap x2", DEFAULTS.afk_tap_on)
+    -- PAGE 1: TARGETING
+    elseif left.page == 1 then
+        left:Combo("autoshot_filter", "Rarity Filter", FILTER_MODES, DEFAULTS.autoshot_filter)
+        left:Tip("All = any | Selected Only = exact | Min & Above = selected+")
+        left:Combo("autoshot_rarity", "Target Rarity", RARITIES, DEFAULTS.autoshot_rarity)
+        left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, DEFAULTS.autoshot_prio)
+        left:Spacing()
+        left:Text("--- Legit Aim ---")
+        left:Toggle("autoshot_fov_circle", "Draw Aim FOV Circle", DEFAULTS.autoshot_fov_circle)
+        left:SliderInt("autoshot_fov",    "Aim FOV Radius (px)", 80, 1000, DEFAULTS.autoshot_fov)
+        left:SliderInt("autoshot_hit_px", "Trigger Hitbox (px)", 10, 80,   DEFAULTS.autoshot_hit_px)
+        left:Tip("Clicks only when the target is this close to the crosshair")
+        left:SliderFloat("autoshot_smooth","Aim Smoothness",     0.15, 1.00, DEFAULTS.autoshot_smooth, "%.2f")
+        left:SliderFloat("autoshot_lead",  "Velocity Lead (s)",  0.00, 0.20, DEFAULTS.autoshot_lead,   "%.3f")
+        left:Tip("Lead also applies to Silent shot position")
+
+    -- PAGE 2: AUTO TAP x2
+    elseif left.page == 2 then
+        left:Toggle("afk_tap_on", "Auto Click Tap x2", DEFAULTS.afk_tap_on)
         local kb = left:Keybind("afk_tap_kb", VK_F6, "toggle")
         kb:AddToHotkey("Auto Tap x2", "afk_tap_on")
         State.kbAfk = kb
-        left:Tip("F6 = toggle | Hybrid uses Remote, External clicks button")
-
+        left:Tip(hybrid and "F6 = toggle | Hybrid: fires AfkBoost in a loop"
+                         or "F6 = toggle | External: clicks the Tap x2 button")
+        left:SliderFloat("afk_tap_delay", "Tap Interval (s)", 0.1, 5.0, DEFAULTS.afk_tap_delay, "%.1f")
         left:Toggle("afk_tap_only_afk", "Only While AFK Training", DEFAULTS.afk_tap_only_afk)
-        left:Toggle("afk_tap_smart", "Smart Refresh (<5s)", DEFAULTS.afk_tap_smart)
-        left:Toggle("afk_ext_auto_button", "External: Auto-Click Tap Button", DEFAULTS.afk_ext_auto_button)
-        left:SliderFloat("afk_tap_delay", "Tap Interval (s)", 0.0, 5.0, DEFAULTS.afk_tap_delay, "%.1f")
+        left:Spacing()
         left:Toggle("anti_afk_on", "Anti-AFK Keep-Alive", DEFAULTS.anti_afk_on)
         left:Toggle("skip_fade_anim", "Skip Area Fade Animation", DEFAULTS.skip_fade_anim)
         left:Toggle("skip_egg_anim", "Auto-Skip Egg Cutscene", DEFAULTS.skip_egg_anim)
-
-        if isHybridMode() then
+        if hybrid then
             left:Spacing()
             left:Button("Trigger Tap x2 Once", function()
                 task.spawn(function()
@@ -1412,77 +1338,41 @@ UI.AddTab(TAB_NAME, function(tab)
                     end
                 end)
             end)
-            left:Button("Max Scope Power Now", function()
-                task.spawn(function() fireRemote("ScopeUse", 1) end)
-            end)
         end
 
-    -- PAGE 1: AIM & FILTER
-    elseif left.page == 1 then
-        left:Combo("autoshot_filter", "Rarity Filter", FILTER_MODES, DEFAULTS.autoshot_filter)
-        left:Tip("All = any | Selected Only = exact | Min & Above = selected+")
-        left:Combo("autoshot_rarity", "Target Rarity", RARITIES, DEFAULTS.autoshot_rarity)
-        left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, DEFAULTS.autoshot_prio)
-        if isHybridMode() then
-            left:Toggle("autoshot_auto_scope", "Auto Max Scope on Enter", DEFAULTS.autoshot_auto_scope)
-        end
-        left:Toggle("autoshot_hud", "Show Auto Shot HUD", DEFAULTS.autoshot_hud)
-        left:Toggle("autoshot_fov_circle", "Draw Aim FOV Circle", DEFAULTS.autoshot_fov_circle)
-        left:SliderInt("autoshot_fov",    "Aim FOV Radius (px)",  80,   1000, DEFAULTS.autoshot_fov)
-        left:SliderInt("autoshot_hit_px", "Trigger Hitbox (px)",  10,   80,   DEFAULTS.autoshot_hit_px)
-        left:SliderFloat("autoshot_smooth","Aim Smoothness",       0.15, 1.00, DEFAULTS.autoshot_smooth, "%.2f")
-        left:SliderFloat("autoshot_lead",  "Velocity Lead (s)",    0.00, 0.20, DEFAULTS.autoshot_lead,   "%.3f")
-        left:SliderFloat("autoshot_delay", "Shot Cooldown (s)",    0.35, 3.0,  DEFAULTS.autoshot_delay,  "%.2f")
-
-    -- PAGE 2: FARM (Hybrid / Non-Hybrid separated)
-    elseif left.page == 2 then
-        if isHybridMode() then
-            left:Toggle("auto_equip_best",    "Auto Equip Best Pets",          DEFAULTS.auto_equip_best)
-            left:Toggle("auto_farm_upgrade",  "Auto Upgrade Farm (Smart)",     DEFAULTS.auto_farm_upgrade)
-            left:Toggle("auto_buy_gun",       "Auto Buy & Equip Best Gun",     DEFAULTS.auto_buy_gun)
-            left:Toggle("auto_afk_upgrade",   "Auto Upgrade AFK Dummy",        DEFAULTS.auto_afk_upgrade)
-            left:Toggle("auto_freechest",     "Auto Claim Free Chest",         DEFAULTS.auto_freechest)
-            left:Toggle("auto_offline",       "Auto Claim Offline Cash",       DEFAULTS.auto_offline)
-            left:Toggle("auto_bounty",        "Auto Claim Bounties (1-3)",     DEFAULTS.auto_bounty)
-            left:Toggle("auto_lucky_snipe",   "Auto Lucky Snipe Switch",       DEFAULTS.auto_lucky_snipe)
-            left:Toggle("auto_sell_all",      "Auto Sell Unequipped (15s)",    DEFAULTS.auto_sell_all)
-            left:Toggle("auto_quest",         "Auto Quest Complete & Claim",   DEFAULTS.auto_quest)
+    -- PAGE 3: FARM
+    elseif left.page == 3 then
+        if hybrid then
+            left:Toggle("auto_farm_upgrade", "Auto Upgrade Farm",          DEFAULTS.auto_farm_upgrade)
+            left:Toggle("auto_buy_gun",      "Auto Buy & Equip Best Gun",  DEFAULTS.auto_buy_gun)
+            left:Toggle("auto_afk_upgrade",  "Auto Upgrade AFK Dummy",     DEFAULTS.auto_afk_upgrade)
+            left:Tip("Upgrades fire blind: the server rejects what you can't afford")
+            left:Toggle("auto_freechest",    "Auto Claim Free Chest",      DEFAULTS.auto_freechest)
+            left:Toggle("auto_offline",      "Auto Claim Offline Cash",    DEFAULTS.auto_offline)
+            left:Toggle("auto_bounty",       "Auto Claim Bounties (1-3)",  DEFAULTS.auto_bounty)
+            left:Toggle("auto_lucky_snipe",  "Lucky Snipe on Silent Shots",DEFAULTS.auto_lucky_snipe)
             left:Spacing()
             left:Button("TP, Buy & Equip Best Gun", function()
                 task.spawn(function() pcall(buyBestGunsAndReturn, false) end)
             end)
-            left:Button("Sell All Unequipped Now", function()
-                task.spawn(function() fireRemote("EggAction","SellAll") end)
-            end)
             left:Button("Claim All Bounties Now", function()
                 task.spawn(function()
-                    for i = 1, 3 do fireRemote("Bounty","Reward",i) end
-                end)
-            end)
-            left:Button("Claim Event Reward Now", function()
-                task.spawn(function()
-                    fireRemote("EventReward")
-                    fireRemote("EventClaim")
-                    fireRemote("SeasonReward")
+                    for i = 1, 3 do fireRemote("Bounty", "Reward", i) end
                 end)
             end)
         else
-            left:Text("--- HybridMode Features (OFF) ---")
-            left:Text("Turn ON Hybrid Mode in Matcha, then")
-            left:Text("select 'With HybridMode' in Main tab.")
+            left:Text("Farm automation needs 'With HybridMode'.")
+            left:Tip("Turn ON Hybrid Mode in Matcha, then pick it in the right panel")
             left:Spacing()
-            left:Text("--- Working NOW in External Mode ---")
+            left:Text("Working now in External mode:")
             left:Text("- Auto Shot (Legit Aim + Click)")
-            left:Text("- External AFK Tap x2")
-            left:Text("- Rarity & Value ESP + Aim Dot")
-            left:Text("- All Pad & Stage Teleports")
+            left:Text("- Auto Tap x2 (button click)")
+            left:Text("- ESP + Aim Dot, all Teleports")
         end
 
-    -- PAGE 3: TELEPORTS
-    elseif left.page == 3 then
-        left:Button("TP -> ScopeLine", function()
-            task.spawn(enterScopeLine)
-        end)
+    -- PAGE 4: TELEPORTS
+    elseif left.page == 4 then
+        left:Button("TP -> ScopeLine", function() task.spawn(enterScopeLine) end)
         left:Button("Exit ScopeLine [F8]", function()
             task.spawn(function()
                 if getVal("autoshot_on") then UI.SetValue("autoshot_on", false) end
@@ -1495,10 +1385,8 @@ UI.AddTab(TAB_NAME, function(tab)
                 if f then teleportTo(f) end
             end)
         end)
-        left:Button("TP -> GunShop",    function() task.spawn(function() teleportTo(POS_GUNSHOP)    end) end)
-        left:Button("TP -> SellPad",    function() task.spawn(function() teleportTo(POS_SELLPAD)    end) end)
-        left:Button("TP -> FreeChest",  function() task.spawn(function() teleportTo(POS_FREECHEST)  end) end)
-        left:Button("TP -> QuestGiver", function() task.spawn(function() teleportTo(POS_QUESTGIVER) end) end)
+        left:Button("TP -> GunShop",   function() task.spawn(function() teleportTo(POS_GUNSHOP)   end) end)
+        left:Button("TP -> FreeChest", function() task.spawn(function() teleportTo(POS_FREECHEST) end) end)
         left:Spacing()
         left:SliderInt("tp_stage_num", "Target Stage", 1, 18, DEFAULTS.tp_stage_num)
         left:Button("TP -> Selected Stage", function()
@@ -1509,20 +1397,24 @@ UI.AddTab(TAB_NAME, function(tab)
         end)
     end
 
+    -- RIGHT: MODE
+    local mode = tab:Section("Mode", "Right")
+    mode:Combo("exec_mode", "Execution Mode", EXEC_MODES, DEFAULTS.exec_mode)
+    mode:Tip("'With HybridMode' only if Hybrid Mode is ON in Matcha")
+
     -- RIGHT: ESP
     local esp = tab:Section("Rarity & Value ESP", "Right")
-    esp:Toggle("esp_on",         "Enable ESP",             DEFAULTS.esp_on)
-    esp:Combo("esp_filter",      "Filter",                 FILTER_MODES, DEFAULTS.esp_filter)
-    esp:Combo("esp_rarity",      "Rarity",                 RARITIES,     DEFAULTS.esp_rarity)
-    esp:Toggle("esp_in_range",   "In-Range Only",          DEFAULTS.esp_in_range)
-    esp:Toggle("esp_box",        "2D Boxes",               DEFAULTS.esp_box)
-    esp:Toggle("esp_name",       "Stage, Rarity & Name",   DEFAULTS.esp_name)
-    esp:Toggle("esp_dist",       "Distance & Range",       DEFAULTS.esp_dist)
-    esp:Toggle("esp_value",      "Est. Cash/s",            DEFAULTS.esp_value)
-    esp:Toggle("esp_tracers",    "Tracers",                DEFAULTS.esp_tracers)
-    esp:Toggle("esp_target_line","Target Snap Line",       DEFAULTS.esp_target_line)
-    esp:Toggle("esp_crosshair",  "Center Crosshair",       DEFAULTS.esp_crosshair)
-    esp:SliderInt("esp_max_dist","Max Distance", 100, 2500, DEFAULTS.esp_max_dist)
+    esp:Toggle("esp_on",          "Enable ESP",           DEFAULTS.esp_on)
+    esp:Combo("esp_filter",       "Filter",               FILTER_MODES, DEFAULTS.esp_filter)
+    esp:Combo("esp_rarity",       "Rarity",               RARITIES,     DEFAULTS.esp_rarity)
+    esp:Toggle("esp_in_range",    "In-Range Only",        DEFAULTS.esp_in_range)
+    esp:Toggle("esp_box",         "2D Boxes",             DEFAULTS.esp_box)
+    esp:Toggle("esp_name",        "Stage, Rarity & Name", DEFAULTS.esp_name)
+    esp:Toggle("esp_dist",        "Distance & Range",     DEFAULTS.esp_dist)
+    esp:Toggle("esp_value",       "Est. Cash/s",          DEFAULTS.esp_value)
+    esp:Toggle("esp_tracers",     "Tracers",              DEFAULTS.esp_tracers)
+    esp:Toggle("esp_target_line", "Target Snap Line",     DEFAULTS.esp_target_line)
+    esp:SliderInt("esp_max_dist", "Max Distance", 100, 2500, DEFAULTS.esp_max_dist)
 
     -- RIGHT: STATUS & CONFIG
     local stat = tab:Section("Status & Config", "Right")
