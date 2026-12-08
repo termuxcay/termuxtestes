@@ -131,7 +131,7 @@ local DEFAULTS = {
 
     -- AFK
     afk_tap_on          = false,
-    afk_tap_only_afk    = true,
+    afk_tap_only_afk    = false,
     afk_tap_smart       = false,
     afk_tap_delay       = 0.8,
     afk_ext_auto_button = true,
@@ -211,6 +211,7 @@ local State = {
     lastSellAt      = 0,
     lastGunCheckAt  = 0,
     lastAntiAfkAt   = 0,
+    lastAfkBoostAt  = 0,
     lastCutsceneAt  = 0,
     lastScopeForce  = 0,
     lastQuestAt     = 0,
@@ -720,91 +721,83 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- AFK TAP + ANTI-AFK + SKIP FADE  (all timings correct)
+-- AUTO TAP 2x  |  ANTI-AFK  |  SKIP FADE
 -- ============================================================
+
+local function tickAfkTap()
+    if not (getVal("afk_tap_on") and LocalPlayer) then return end
+
+    local interval = math.max(0.2, tonumber(getVal("afk_tap_delay")) or 0.8)
+    local btnPos   = findExternalAfkButton()  -- cached once per tick
+
+    if getVal("afk_tap_only_afk") and not btnPos then return end
+
+    if isHybridMode() then
+        local smart = getVal("afk_tap_smart")
+        local rem   = 30 - (tick() - State.lastAfkBoostAt)
+        if smart and rem > 1 then
+            State.status = string.format("x2 Active (%ds)", math.max(0, math.floor(rem)))
+        elseif fireRemote("AfkBoost") then
+            State.lastAfkBoostAt = tick()
+            State.clickCount     = State.clickCount + 1
+            State.status         = "AfkBoost Fired"
+        end
+    else
+        if not isrbxactive() then
+            State.status = "Focus Roblox"
+            return
+        end
+        if getVal("afk_ext_auto_button") and btnPos then
+            mousemoveabs(btnPos.X, btnPos.Y)
+        end
+        mouse1click()
+        State.lastAfkBoostAt = tick()
+        State.clickCount     = State.clickCount + 1
+        State.status         = "AFK Tap Click"
+    end
+    task.wait(interval)
+end
+
+local function tickAntiFade()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then return end
+
+    if getVal("skip_fade_anim") then
+        local sf  = pg:FindFirstChild("ScreenFade")
+        local blk = sf and sf:FindFirstChild("Black")
+        if blk and blk.Parent then
+            State.savedFadeBlack  = blk
+            State.savedFadeParent = sf
+            pcall(function() blk.Parent = nil end)
+        end
+    elseif State.savedFadeBlack and State.savedFadeParent and State.savedFadeParent.Parent then
+        pcall(function() State.savedFadeBlack.Parent = State.savedFadeParent end)
+        State.savedFadeBlack  = nil
+        State.savedFadeParent = nil
+    end
+
+    if getVal("skip_egg_anim") and isrbxactive() and (tick()-State.lastCutsceneAt) >= 0.45 then
+        local hatchGui = pg:FindFirstChild("ShopHatch") or pg:FindFirstChild("ShotCutscene")
+        if hatchGui then
+            State.lastCutsceneAt = tick()
+            mouse1click()
+        end
+    end
+end
 
 task.spawn(function()
     while isAlive() do
-        local on       = getVal("afk_tap_on")
-        local interval = math.max(0.2, tonumber(getVal("afk_tap_delay")) or 0.8)
-
-        if on and LocalPlayer then
-            local onlyAfk    = getVal("afk_tap_only_afk")
-            local isTraining = (LocalPlayer:GetAttribute("AfkTraining") == true)
-
-            if onlyAfk and not isTraining then
-                task.wait(0.4)
-            else
-                local smart = getVal("afk_tap_smart")
-                local rem   = (tonumber(LocalPlayer:GetAttribute("AfkBoostUntil")) or 0) - os.time()
-                if (not smart) or rem < 5 then
-                    if isHybridMode() then
-                        if fireRemote("AfkBoost") then
-                            State.clickCount = State.clickCount + 1
-                            State.status = "AfkBoost Fired (Hybrid)"
-                        end
-                    else
-                        if isrbxactive() then
-                            if getVal("afk_ext_auto_button") then
-                                local btnPos = findExternalAfkButton()
-                                if btnPos then
-                                    mousemoveabs(btnPos.X, btnPos.Y)
-                                    task.wait(0.03)
-                                end
-                            end
-                            mouse1click()
-                            State.clickCount = State.clickCount + 1
-                            State.status = "External AFK Click"
-                        else
-                            State.status = "AFK Click (Focus Roblox)"
-                        end
-                    end
-                else
-                    State.status = string.format("x2 Active (%ds)", math.max(0, math.floor(rem)))
-                end
-                task.wait(interval)
-            end
-        else
-            task.wait(0.4)
-        end
+        tickAfkTap()
 
         if getVal("anti_afk_on") and (tick()-State.lastAntiAfkAt) >= 45 then
             State.lastAntiAfkAt = tick()
             if isrbxactive() then
-                mousemoverel(1,0)
-                task.wait(0.03)
-                mousemoverel(-1,0)
+                mousemoverel(1,0) task.wait(0.03) mousemoverel(-1,0)
             end
         end
 
-        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-        if pg then
-            local sf = pg:FindFirstChild("ScreenFade")
-            if getVal("skip_fade_anim") then
-                if sf then
-                    local blk = sf:FindFirstChild("Black")
-                    if blk and blk.Parent then
-                        State.savedFadeBlack  = blk
-                        State.savedFadeParent = sf
-                        pcall(function() blk.Parent = nil end)
-                    end
-                end
-            else
-                if State.savedFadeBlack and State.savedFadeParent and State.savedFadeParent.Parent then
-                    pcall(function() State.savedFadeBlack.Parent = State.savedFadeParent end)
-                    State.savedFadeBlack  = nil
-                    State.savedFadeParent = nil
-                end
-            end
-
-            if getVal("skip_egg_anim") and isrbxactive() and (tick()-State.lastCutsceneAt) >= 0.45 then
-                local hatchGui = pg:FindFirstChild("ShopHatch") or pg:FindFirstChild("ShotCutscene")
-                if hatchGui then
-                    State.lastCutsceneAt = tick()
-                    mouse1click()
-                end
-            end
-        end
+        tickAntiFade()
+        task.wait(0.4)
     end
 end)
 
