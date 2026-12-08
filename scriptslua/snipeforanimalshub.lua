@@ -142,6 +142,11 @@ local DEFAULTS = {
     auto_lucky_snipe    = false,
     auto_afk_upgrade    = false,
 
+    -- Area filter
+    area_filter_on      = false,
+    area_min_stage      = 1,
+    area_max_stage      = 18,
+
     -- Teleports
     tp_stage_num        = 1,
 
@@ -150,6 +155,7 @@ local DEFAULTS = {
     esp_filter          = 0,
     esp_rarity          = 0,
     esp_in_range        = false,
+    esp_area_filter     = false,
     esp_box             = true,
     esp_name            = true,
     esp_dist            = true,
@@ -423,6 +429,22 @@ local function getStageCash(stage)
     return STAGE_CASH[#STAGE_CASH] * (6.4 ^ math.max(0, stage - #STAGE_CASH))
 end
 
+local function getReachStage()
+    local maxZ, best = State.maxRangeZ or 124, 0
+    for _, b in ipairs(STAGE_BOUNDS) do
+        if b.minZ < maxZ and b.stage > best then best = b.stage end
+    end
+    if best == 0 then best = getStageAtZ(maxZ - 0.01) or 0 end
+    return best
+end
+
+local function passesArea(stage, force)
+    if not force and not getVal("area_filter_on") then return true end
+    if not stage then return false end
+    local a, b = getVal("area_min_stage") or 1, getVal("area_max_stage") or 18
+    return stage >= math.min(a,b) and stage <= math.max(a,b)
+end
+
 local function shotsPerMin()
     local now = tick()
     local t = State.shotTimes
@@ -535,6 +557,7 @@ local function isTargetValid(t, fMode, rIdx)
     local cd = State.recentlyShot[t.herdId]
     if cd and (tick()-cd) <= 4.5 then return false end
     if not matchesFilter(t.tier, fMode, rIdx) then return false end
+    if not passesArea(t.stage) then return false end
     local ok, pos = pcall(function() return t.part.Position end)
     return ok and pos and pos.Z < State.maxRangeZ
 end
@@ -564,7 +587,7 @@ local function pickTarget(sticky, ignoreRange)
         if (ignoreRange or (e.inRange and e.z > (camPos.Z + 6)))
            and e.part and e.part.Parent
            and (not cd or (now-cd) > 4.5)
-           and matchesFilter(e.tier, fMode, rIdx) then
+           and matchesFilter(e.tier, fMode, rIdx) and passesArea(e.stage) then
             local score
             if prio == 0 then
                 score = e.value
@@ -670,7 +693,7 @@ task.spawn(function()
             State.uiStatText.modeLine  = "Mode: "..(isHybridMode() and "With HybridMode (Remotes)" or "No HybridMode (External)")
             State.uiStatText.stateLine = "State: "..(isOnScopeLine() and "ScopeLine" or "Roaming")
             State.uiStatText.boostLine = (getVal("afk_tap_on") and tapAgo < 5) and string.format("x2 Tap: ON (%d taps)", State.clickCount) or "x2 Tap: OFF"
-            State.uiStatText.moneyLine = string.format("Earning: %s | Range Z %d", tostring(getLeader("Earning") or "?"), math.floor(maxZ))
+            State.uiStatText.moneyLine = string.format("Earning: %s | Reach: Stage %d", tostring(getLeader("Earning") or "?"), getReachStage())
             State.uiStatText.farmLine  = string.format("Snipes: %s (+%d this session)", shortNumber(snipes), math.floor(snipes - State.baseSnipe))
         end
 
@@ -1133,6 +1156,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
     local fMode     = getVal("esp_filter") or 0
     local rIdx      = getVal("esp_rarity") or 0
     local onlyRange = getVal("esp_in_range")
+    local onlyArea  = getVal("esp_area_filter")
     local showBox   = getVal("esp_box")
     local showName  = getVal("esp_name")
     local showDist  = getVal("esp_dist")
@@ -1150,7 +1174,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
         if n >= MAX_ESP_SLOTS then break end
         local e = herd[i]
         if not e then break end
-        if e.part and e.part.Parent and (not onlyRange or e.inRange) and matchesFilter(e.tier, fMode, rIdx) then
+        if e.part and e.part.Parent and (not onlyRange or e.inRange) and matchesFilter(e.tier, fMode, rIdx) and (not onlyArea or passesArea(e.stage, true)) then
             local ok, pos = pcall(function() return e.part.Position end)
             if ok and pos then
                 local dist = myPos and (myPos-pos).Magnitude or pos.Z
@@ -1305,6 +1329,18 @@ UI.AddTab(TAB_NAME, function(tab)
         left:Combo("autoshot_rarity", "Target Rarity", RARITIES, DEFAULTS.autoshot_rarity)
         left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, DEFAULTS.autoshot_prio)
         left:Spacing()
+        left:Text("--- Area Filter ---")
+        left:Toggle("area_filter_on", "Filter by Area (Stages)", DEFAULTS.area_filter_on)
+        left:SliderInt("area_min_stage", "Min Stage", 1, 18, DEFAULTS.area_min_stage)
+        left:SliderInt("area_max_stage", "Max Stage", 1, 18, DEFAULTS.area_max_stage)
+        local reach = getReachStage()
+        left:Text("Your reach: up to Stage "..reach)
+        local a1, a2 = getVal("area_min_stage") or 1, getVal("area_max_stage") or 18
+        local lo, hi = math.min(a1,a2), math.max(a1,a2)
+        if lo > reach then left:Text("WARNING: no stage in this area is in your range (Legit)")
+        elseif hi > reach then left:Text(("WARNING: Stage %d-%d out of your range"):format(reach+1, hi)) end
+        left:Tip("Silent mode ignores range; Legit only hits up to your reach")
+        left:Spacing()
         left:Text("--- Legit Aim ---")
         left:Toggle("autoshot_fov_circle", "Draw Aim FOV Circle", DEFAULTS.autoshot_fov_circle)
         left:SliderInt("autoshot_fov",    "Aim FOV Radius (px)", 80, 1000, DEFAULTS.autoshot_fov)
@@ -1389,6 +1425,7 @@ UI.AddTab(TAB_NAME, function(tab)
         left:Button("TP -> FreeChest", function() task.spawn(function() teleportTo(POS_FREECHEST) end) end)
         left:Spacing()
         left:SliderInt("tp_stage_num", "Target Stage", 1, 18, DEFAULTS.tp_stage_num)
+        if (getVal("tp_stage_num") or 1) > getReachStage() then left:Text(("Stage %d is beyond your reach (max Stage %d)"):format(getVal("tp_stage_num"), getReachStage())) end
         left:Button("TP -> Selected Stage", function()
             task.spawn(function()
                 local pos = getStageCenterPos(getVal("tp_stage_num"))
@@ -1408,6 +1445,7 @@ UI.AddTab(TAB_NAME, function(tab)
     esp:Combo("esp_filter",       "Filter",               FILTER_MODES, DEFAULTS.esp_filter)
     esp:Combo("esp_rarity",       "Rarity",               RARITIES,     DEFAULTS.esp_rarity)
     esp:Toggle("esp_in_range",    "In-Range Only",        DEFAULTS.esp_in_range)
+    esp:Toggle("esp_area_filter", "Area Filter Only",     DEFAULTS.esp_area_filter)
     esp:Toggle("esp_box",         "2D Boxes",             DEFAULTS.esp_box)
     esp:Toggle("esp_name",        "Stage, Rarity & Name", DEFAULTS.esp_name)
     esp:Toggle("esp_dist",        "Distance & Range",     DEFAULTS.esp_dist)
