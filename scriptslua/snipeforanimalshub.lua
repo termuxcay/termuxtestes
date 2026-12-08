@@ -10,7 +10,7 @@ local LocalPlayer = Players.LocalPlayer
 local Camera      = workspace.CurrentCamera
 
 local TAB_NAME    = "Snipe For Animals Hub"
-local HUB_VERSION = "v3.2"
+local HUB_VERSION = "v3.3"
 local CONFIG_FILE = "snipe_for_animals_hub_v3.json"
 local VK_F6 = 0x75
 local VK_F7 = 0x76
@@ -445,6 +445,16 @@ local function passesArea(stage, force)
     return stage >= math.min(a,b) and stage <= math.max(a,b)
 end
 
+local function fmtNum(n)
+    n = tonumber(n) or 0
+    local a = math.abs(n)
+    if a >= 1e12 then return string.format("%.2fT", n/1e12)
+    elseif a >= 1e9 then return string.format("%.2fB", n/1e9)
+    elseif a >= 1e6 then return string.format("%.2fM", n/1e6)
+    elseif a >= 1e3 then return string.format("%.1fK", n/1e3) end
+    return tostring(math.floor(n))
+end
+
 local function shotsPerMin()
     local now = tick()
     local t = State.shotTimes
@@ -805,8 +815,7 @@ task.spawn(function()
         if autoOn and LocalPlayer then
             local requestedMode = getVal("autoshot_mode") or 0
             local effectiveMode = (requestedMode == 1 and isHybridMode()) and 1 or 0
-            -- Silent hits server-side regardless of where the player stands.
-            local onLine = (effectiveMode == 1) or isOnScopeLine()
+            local onLine = isOnScopeLine()
 
             if not onLine then
                 State.didMaxScope = false
@@ -835,7 +844,7 @@ task.spawn(function()
                 end
 
                 local delay  = math.max(0.2, tonumber(getVal("autoshot_delay")) or 0.75)
-                local target = pickTarget(effectiveMode == 0, effectiveMode == 1)
+                local target = pickTarget(effectiveMode == 0, false)
                 State.activeTarget = target
 
                 if target then
@@ -861,13 +870,8 @@ task.spawn(function()
                 else
                     local fMode = getVal("autoshot_filter") or 0
                     local rName = RARITIES[(getVal("autoshot_rarity") or 0)+1] or "Common"
-                    if fMode == 0 then
-                        State.status = string.format("No Target in Range (Z<%d)", math.floor(State.maxRangeZ))
-                    elseif fMode == 1 then
-                        State.status = string.format("No %s in Range (Z<%d)", rName, math.floor(State.maxRangeZ))
-                    else
-                        State.status = string.format("No %s+ in Range (Z<%d)", rName, math.floor(State.maxRangeZ))
-                    end
+                    local what = (fMode == 0) and "target" or (fMode == 1 and rName or rName.."+")
+                    State.status = string.format("No %s within reach (up to Stage %d)", what, tonumber(getReachStage()) or 0)
                     task.wait(0.25)
                 end
             else
@@ -1119,12 +1123,11 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
         local sGain  = (State.lastSnipe and State.baseSnipe) and math.max(0, State.lastSnipe - State.baseSnipe) or 0
         local earn   = tostring(getLeader("Earning") or "?")
         local t      = State.activeTarget
-        local tStr   = t and string.format("[%s S%d] %s", t.tier, t.stage, t.name) or State.status
-        local mStr   = (shotMode == 0) and (isHybridMode() and "Legit" or "Legit/Ext") or "Silent"
-        local spm    = shotsPerMin()
+        local tStr   = t and string.format("%s (%s, Stage %d)", t.name, t.tier, t.stage) or State.status
+        local mStr   = (shotMode == 0) and "Legit" or "Silent"
         hudText.Text = string.format(
-            "AUTO SHOT (%s) | %s | Shots: %d (%d/min) | Snipe: +%d | %s | [F8] Exit",
-            mStr, tStr, State.shotCount, spm, sGain, earn
+            "Auto Shot: %s  |  Target: %s  |  Reach: up to Stage %d  |  Shots: %d  |  Snipe gained: +%s  |  Income: %s  |  F8 = stop",
+            mStr, tStr, tonumber(getReachStage()) or 0, State.shotCount, fmtNum(sGain), earn
         )
         hudText.Visible = true
     else
@@ -1301,7 +1304,7 @@ UI.AddTab(TAB_NAME, function(tab)
         left:Spacing()
         if hybrid then
             left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, DEFAULTS.autoshot_mode)
-            left:Tip("Legit = moves mouse & clicks | Silent = remote shot, no mouse pull, no range limit")
+            left:Tip("Legit = moves mouse & clicks | Silent = remote shot, no mouse pull. Both auto-TP and only hit within your reach")
             left:Toggle("autoshot_auto_scope", "Auto Max Scope on Enter", DEFAULTS.autoshot_auto_scope)
             left:Tip("Fires ScopeUse when you reach the ScopeLine")
         else
@@ -1339,7 +1342,7 @@ UI.AddTab(TAB_NAME, function(tab)
         local lo, hi = math.min(a1,a2), math.max(a1,a2)
         if lo > reach then left:Text("WARNING: no stage in this area is in your range (Legit)")
         elseif hi > reach then left:Text(("WARNING: Stage %d-%d out of your range"):format(reach+1, hi)) end
-        left:Tip("Silent mode ignores range; Legit only hits up to your reach")
+        left:Tip("Both modes only hit animals within your reach")
         left:Spacing()
         left:Text("--- Legit Aim ---")
         left:Toggle("autoshot_fov_circle", "Draw Aim FOV Circle", DEFAULTS.autoshot_fov_circle)
