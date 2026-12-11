@@ -1,4 +1,4 @@
--- Snipe For Animals Hub v3.2 (Matcha LuaVM)
+-- Snipe For Animals Hub v4.4 (Matcha LuaVM)
 -- https://raw.githubusercontent.com/termuxcay/termuxtestes/main/scriptslua/snipeforanimalshub.lua
 
 local Players           = game:GetService("Players")
@@ -10,8 +10,9 @@ local LocalPlayer = Players.LocalPlayer
 local Camera      = workspace.CurrentCamera
 
 local TAB_NAME    = "Snipe For Animals Hub"
-local HUB_VERSION = "v3.3"
+local HUB_VERSION = "v4.4"
 local CONFIG_FILE = "snipe_for_animals_hub_v3.json"
+local CONFIG_VER  = 4
 local VK_F6 = 0x75
 local VK_F7 = 0x76
 local VK_F8 = 0x77
@@ -25,19 +26,31 @@ local function isAlive() return _G.SFA_HUB_BOOT == BOOT_ID end
 -- CONSTANTS
 -- ============================================================
 
-local RARITIES = { "Common","Uncommon","Rare","Epic","Legendary","Mythic","Humanoid","Secret","Mystery" }
+-- Tier names come from the game's own creature index (getgc "tier"). Mults past Secret are estimates.
+local RARITIES = {
+    "Common","Uncommon","Rare","Epic","Legendary","Mythic","Humanoid","Secret",
+    "Ancient","Divine","Ethereal","Cosmic","Eternal","Infinite","Mystery",
+}
 
 local RARITY_META = {
-    Common    = { rank=1, mult=1.0,  color=Color3.fromRGB(165,235,165) },
-    Uncommon  = { rank=2, mult=1.5,  color=Color3.fromRGB(90,245,140)  },
-    Rare      = { rank=3, mult=2.5,  color=Color3.fromRGB(65,185,255)  },
-    Epic      = { rank=4, mult=4.0,  color=Color3.fromRGB(190,100,255) },
-    Legendary = { rank=5, mult=6.0,  color=Color3.fromRGB(255,200,65)  },
-    Mythic    = { rank=6, mult=10.0, color=Color3.fromRGB(255,80,145)  },
-    Humanoid  = { rank=7, mult=12.0, color=Color3.fromRGB(255,145,65)  },
-    Secret    = { rank=8, mult=15.0, color=Color3.fromRGB(100,255,245) },
-    Mystery   = { rank=9, mult=75.0, color=Color3.fromRGB(225,110,255) },
+    Common    = { rank=1,  mult=1.0,   color=Color3.fromRGB(165,235,165) },
+    Uncommon  = { rank=2,  mult=1.5,   color=Color3.fromRGB(90,245,140)  },
+    Rare      = { rank=3,  mult=2.5,   color=Color3.fromRGB(65,185,255)  },
+    Epic      = { rank=4,  mult=4.0,   color=Color3.fromRGB(190,100,255) },
+    Legendary = { rank=5,  mult=6.0,   color=Color3.fromRGB(255,200,65)  },
+    Mythic    = { rank=6,  mult=10.0,  color=Color3.fromRGB(255,80,145)  },
+    Humanoid  = { rank=7,  mult=12.0,  color=Color3.fromRGB(255,145,65)  },
+    Secret    = { rank=8,  mult=15.0,  color=Color3.fromRGB(100,255,245) },
+    Ancient   = { rank=9,  mult=22.0,  color=Color3.fromRGB(205,160,95)  },
+    Divine    = { rank=10, mult=32.0,  color=Color3.fromRGB(255,245,150) },
+    Ethereal  = { rank=11, mult=45.0,  color=Color3.fromRGB(170,215,255) },
+    Cosmic    = { rank=12, mult=60.0,  color=Color3.fromRGB(120,90,255)  },
+    Eternal   = { rank=13, mult=85.0,  color=Color3.fromRGB(255,120,60)  },
+    Infinite  = { rank=14, mult=120.0, color=Color3.fromRGB(255,255,255) },
+    Mystery   = { rank=15, mult=75.0,  color=Color3.fromRGB(225,110,255) },
 }
+local HIGH_TIER_RANK = 9
+local MIN_STAGES     = 21
 
 local STAGE_CASH = {
     1,6.4,41,260,1700,11000,69000,440000,2800000,
@@ -56,48 +69,67 @@ local GUN_CATALOG = {
 }
 
 local CREATURE_TIER = {
-    Chick="Common",Bunny="Common",Pig="Common",Sheep="Uncommon",
-    Horse="Uncommon",Cow="Uncommon",Scarecrow="Rare",Bull="Rare",
-    MushroomMan="Common",Fox="Common",Owl="Uncommon",Deer="Uncommon",
-    Boar="Uncommon",Bear="Rare",Moose="Rare",Meerkat="Common",
-    Zebra="Uncommon",Hyena="Uncommon",Giraffe="Rare",Rhino="Uncommon",
-    RhinoGuard="Rare",Sloth="Uncommon",Monkey="Uncommon",Tapir="Uncommon",
-    Jaguar="Rare",Crocodile="Epic",Lion="Epic",Gorilla="Epic",
-    Mammoth="Epic",Cobra="Rare",Fennec="Uncommon",Mummy="Rare",
-    MummyCroc="Epic",Anaconda="Rare",Sandworm="Epic",Vulture="Uncommon",
-    Snowman="Rare",Walrus="Uncommon",PolarBear="Rare",Yeti="Mythic",
-    GlacierBear="Legendary",Troll="Rare",PlagueDoctor="Epic",Raptor="Epic",
-    Triceratops="Legendary",Stegosaurus="Legendary",TRex="Secret",Pterodactyl="Secret",
-    Pufferfish="Epic",Dolphin="Rare",Shark="Legendary",Anglerfish="Epic",
-    Orca="Epic",Whale="Epic",Kraken="Secret",Leviathan="Secret",
-    CoralWhale="Legendary",SeaSerpent="Legendary",SeaKing="Mythic",WorldSerpent="Secret",
-    VoidAngler="Mythic",SwampThing="Legendary",Elephant="Epic",TikiMan="Rare",
-    Sabertooth="Epic",DrillMole="Secret",Anubis="Legendary",ScorpionKing="Legendary",
-    Werewolf="Mythic",StarJelly="Mythic",Samurai="Secret",StrongmanGorilla="Secret",
-    FireDemon="Secret",BoneChief="Mythic",Narwhal="Legendary",GhostPirate="Mythic",
-    Wendigo="Legendary",StegoFortress="Mythic",BoneCentipede="Mythic",SpiderQueen="Secret",
-    Basilisk="Mythic",UfoCow="Secret",SkeletonKing="Mythic",PaperTiger="Secret",
-    MountainRam="Mythic",VolcanoTurtle="Mythic",FeatheredSerpent="Legendary",WarBoar="Secret",
-    ForestStag="Epic",HeadlessHorseman="Secret",SkeletonHorse="Legendary",PeacockEmperor="Epic",
-    ClownLion="Secret",BoxerKangaroo="Mythic",CircusSeal="Legendary",JackInTheBox="Legendary",
-    JesterMonkey="Mythic",LavaTitan="Secret",LavaBull="Mythic",
-    SixWingAngel="Mystery",Phoenix="Mystery",Witch="Mystery",WizardOwl="Mystery",
-    PumpkinPig="Mystery",ZombieCow="Mystery",BeehiveBear="Mystery",OstrichRider="Mystery",
-    Shaman="Mystery",Flytrap="Mystery",SkeletonExplorer="Mystery",Genie="Mystery",
-    Sphinx="Mystery",IceGolem="Mystery",Viking="Mystery",FrogPrince="Mystery",
-    PirateCrab="Mystery",Mermaid="Mystery",DiverSquid="Mystery",SkeletonShark="Mystery",
-    Caveman="Mystery",FossilRex="Mystery",JellyDragon="Mystery",GumballMachine="Mystery",
-    CannonElephant="Mystery",FortuneTeller="Mystery",Reaper="Mystery",Vampire="Mystery",
-    ObsidianGolem="Mystery",Oni="Mystery",Ninja="Mystery",Gargoyle="Mystery",
-    Wizard="Mystery",Atlas="Mystery",Medusa="Mystery",HologramDragon="Mystery",
-    SpiderTank="Mystery",CrystalGiant="Mystery",Mimic="Mystery",TimeKeeper="Mystery",
-    GalaxyDragon="Mystery",CometDragon="Mystery",
+    AcidRex="Cosmic",AlienHound="Divine",AlienOverlord="Divine",AlienQueen="Ethereal",
+    Anaconda="Rare",Anglerfish="Epic",AntennaElk="Eternal",Anubis="Legendary",Atlas="Mystery",
+    BalloonHydra="Ancient",Basilisk="Mythic",Bear="Rare",BeehiveBear="Mystery",BizarreMan="Mythic",
+    BlackHoleBeast="Legendary",BlackHoleSnake="Ethereal",BlizzardDragon="Eternal",Boar="Uncommon",
+    BoneCentipede="Mythic",BoneChief="Mythic",BoneDragon="Ancient",BoxerKangaroo="Mythic",
+    Brachiosaurus="Ancient",BrainSquid="Ethereal",Bull="Rare",Bunny="Common",CakeHippo="Secret",
+    CandyKing="Secret",CannonElephant="Mystery",CarouselBeast="Ancient",Caveman="Mystery",
+    Centaur="Ancient",Cerberus="Divine",Chick="Common",ChickEmperor="Ethereal",
+    CircusSeal="Legendary",ClockworkDragon="Mystery",ClockworkOwl="Ethereal",CloudDragon="Ethereal",
+    ClownLion="Secret",Cobra="Rare",CometDragon="Mystery",ConstellationBeast="Uncommon",
+    CoralWhale="Legendary",Cow="Uncommon",CreationStag="Secret",Crocodile="Epic",
+    CrystalGiant="Mystery",CrystalScorpion="Eternal",Deer="Uncommon",DemonBull="Ancient",
+    DemonKing="Divine",DiverSquid="Mystery",Dolphin="Rare",DonutSnake="Mythic",Dragon="Divine",
+    DragonEmperor="Secret",DragonKnight="Ethereal",DrillMole="Secret",EclipseLord="Eternal",
+    ElderDragon="Legendary",Elephant="Epic",EyePlanet="Cosmic",FeatheredSerpent="Legendary",
+    Fennec="Uncommon",Fenrir="Ancient",FireDemon="Secret",FloatBeast="Ancient",Flytrap="Mystery",
+    ForestStag="Epic",FortuneTeller="Mystery",FossilRex="Mystery",Fox="Common",FrogPrince="Mystery",
+    FrostBat="Divine",FrostDragon="Secret",FrostGiantKing="Mystery",FrostStallion="Cosmic",
+    FrostWolf="Cosmic",GalaxyDragon="Mystery",Gargoyle="Mystery",Genie="Mystery",
+    GhostPirate="Mythic",GingerbreadHorse="Legendary",Giraffe="Rare",GlacierBear="Legendary",
+    GlacierBehemoth="Cosmic",GlacierRhino="Ethereal",Gorilla="Epic",Griffin="Ancient",
+    GumballMachine="Mystery",GummyBear="Legendary",HammerRaptor="Divine",HeadlessHorseman="Secret",
+    Hellhound="Ancient",HoardDragon="Ancient",HologramDragon="Mystery",Horse="Uncommon",
+    Hydra="Ethereal",Hyena="Uncommon",IceCreamYak="Mythic",IceGolem="Mystery",IceShark="Infinite",
+    IceWyrm="Infinite",IcebergCrab="Ethereal",InfinitySerpent="Eternal",JackInTheBox="Legendary",
+    Jaguar="Rare",JellyDragon="Mystery",JesterMonkey="Mythic",Kirin="Divine",Kitsune="Divine",
+    Kraken="Secret",LaserShark="Ethereal",LavaBull="Mythic",LavaTitan="Secret",Leviathan="Secret",
+    Lion="Epic",LuckyCat="Ancient",MagmaDragon="Divine",Mammoth="Epic",Manticore="Rare",
+    MechaGorilla="Divine",MechaRex="Divine",Medusa="Mystery",Meerkat="Common",Mermaid="Mystery",
+    Mimic="Mystery",Minotaur="Divine",MirrorBeast="Eternal",Monkey="Uncommon",MoonBreaker="Rare",
+    MoonMoth="Divine",MoonRabbit="Uncommon",MoonWolf="Common",Moose="Rare",MountainRam="Mythic",
+    Mummy="Rare",MummyCroc="Epic",MushroomMan="Common",Narwhal="Legendary",NebulaRay="Ethereal",
+    Nightmare="Divine",Ninja="Mystery",ObsidianGolem="Mystery",Oni="Mystery",Orca="Epic",
+    OstrichRider="Mystery",Owl="Uncommon",Owlbear="Ethereal",PaperTiger="Secret",
+    PatchworkBear="Divine",PeacockEmperor="Epic",Pegasus="Ethereal",PenguinKnight="Divine",
+    Phoenix="Mystery",Pig="Common",PirateCrab="Mystery",PlagueDoctor="Epic",PlasmaDragon="Cosmic",
+    PolarBear="Rare",Pterodactyl="Secret",Pufferfish="Epic",PumpkinPig="Mystery",
+    PuppetMaster="Ancient",Raptor="Epic",Reaper="Mystery",Rhino="Uncommon",RhinoGuard="Rare",
+    RocketRhino="Ancient",Sabertooth="Epic",Samurai="Secret",Sandworm="Epic",SawMantis="Ancient",
+    Scarecrow="Rare",ScorpionKing="Legendary",SeaKing="Mythic",SeaSerpent="Legendary",
+    ShadowDragon="Cosmic",ShadowRaven="Ancient",Shaman="Mystery",Shark="Legendary",Sheep="Uncommon",
+    SixArmApe="Ethereal",SixWingAngel="Mystery",SkeletonExplorer="Mystery",
+    SkeletonHorse="Legendary",SkeletonKing="Mythic",SkeletonShark="Mystery",Sleipnir="Legendary",
+    Sloth="Epic",Snowman="Rare",SpaceWhale="Ethereal",Sphinx="Mystery",SpiderQueen="Secret",
+    SpiderTank="Mystery",StarJelly="Mythic",StarKraken="Cosmic",StegoFortress="Mythic",
+    Stegosaurus="Legendary",StormDragon="Epic",StrongmanGorilla="Secret",SunDragon="Cosmic",
+    SunLion="Common",SwampThing="Legendary",TRex="Secret",Tapir="Legendary",
+    ThreeHeadedDragon="Cosmic",ThunderDragon="Cosmic",ThunderGod="Epic",TikiMan="Rare",
+    TimeKeeper="Mystery",TornadoTitan="Mythic",Triceratops="Legendary",TripodWalker="Ancient",
+    Troll="Rare",UfoCow="Secret",Unicorn="Ancient",UniverseHolder="Secret",Vampire="Mystery",
+    Viking="Mystery",VoidAngler="Mythic",VoidDragon="Epic",VoidLeviathan="Cosmic",
+    VolcanoTurtle="Mythic",Vulture="Uncommon",Walrus="Uncommon",WarBoar="Secret",WarHorse="Secret",
+    WarMech="Legendary",Wendigo="Legendary",Werewolf="Mythic",Whale="Epic",WingedBull="Legendary",
+    Witch="Legendary",Wizard="Mystery",WizardOwl="Mystery",WorldSerpent="Secret",Wyvern="Divine",
+    Yeti="Mythic",Zebra="Uncommon",ZombieCow="Mystery",
 }
 
 local EXEC_MODES   = { "No HybridMode (External)", "With HybridMode (Remotes)" }
 local SHOT_MODES   = { "Legit Aim + Click", "Silent Remote + Fx" }
 local SHOT_PRIOS   = { "Cash Value", "Rarity", "Max Stage", "Nearest", "Crosshair (FOV)", "Value / Distance" }
-local FILTER_MODES = { "All", "Selected Only", "Min & Above" }
+local FILTER_MODES = { "All", "Selected Only", "Min & Above", "Custom List" }
 
 local POS_SCOPELINE  = Vector3.new(0,4,24)
 local POS_SCOPE_EXIT = Vector3.new(0,4,-8)
@@ -106,6 +138,11 @@ local POS_FREECHEST  = Vector3.new(-44.19,4,17.19)
 
 local DEFAULTS = {
     exec_mode           = 0,
+
+    -- Range Farm (persists across servers via config + autoexec)
+    range_farm_on       = false,
+    range_farm_antiafk  = true,
+    autosave_cfg        = true,
 
     -- Auto Shot
     autoshot_on         = false,
@@ -140,12 +177,17 @@ local DEFAULTS = {
     auto_offline        = false,
     auto_bounty         = false,
     auto_lucky_snipe    = false,
+
+    -- Pets (Hybrid only: EggAction remote)
+    auto_equip_best     = false,
+    auto_sell_pets      = false,
+    pet_cycle_min       = 5,
     auto_afk_upgrade    = false,
 
     -- Area filter
     area_filter_on      = false,
     area_min_stage      = 1,
-    area_max_stage      = 18,
+    area_max_stage      = MIN_STAGES,
 
     -- Teleports
     tp_stage_num        = 1,
@@ -165,12 +207,29 @@ local DEFAULTS = {
     esp_max_dist        = 1800,
 }
 
+-- Custom List checklist: one toggle per rarity, shared by Auto Shot and ESP.
+for i, r in ipairs(RARITIES) do
+    DEFAULTS["pick_"..r] = RARITY_META[r].rank >= HIGH_TIER_RANK
+end
+
 local WIDGET_IDS = {}
 for k in pairs(DEFAULTS) do WIDGET_IDS[#WIDGET_IDS+1] = k end
+table.sort(WIDGET_IDS)
+
+-- Widgets on pages that were never drawn return nil from UI.GetValue and ignore UI.SetValue,
+-- so loaded config lives here as a fallback and seeds the widget defaults.
+local Loaded = {}
 
 local function getVal(id)
     local v = UI.GetValue(id)
-    return v == nil and DEFAULTS[id] or v
+    if v == nil then v = Loaded[id] end
+    if v == nil then v = DEFAULTS[id] end
+    return v
+end
+
+local function setVal(id, v)
+    Loaded[id] = v
+    pcall(UI.SetValue, id, v)
 end
 
 local function isHybridMode()
@@ -213,6 +272,13 @@ local State = {
     kbAfk           = nil,
     kbShot          = nil,
     shotTimes       = {},
+    hadHrp          = false,
+    busy            = false,
+    lastPetCycleAt  = 0,
+    charSeenAt      = tick(),
+    jobId           = nil,
+    cfgReady        = false,
+    lastCfgSnap     = nil,
     uiStatText = {
         stateLine = "State: Roaming",
         boostLine = "x2 Tap: OFF",
@@ -358,6 +424,7 @@ end
 
 local function matchesFilter(tier, modeIdx, selIdx)
     if modeIdx == 0 then return true end
+    if modeIdx == 3 then return getVal("pick_"..tostring(tier)) == true end
     local targetTier = RARITIES[(selIdx or 0) + 1] or "Common"
     if modeIdx == 1 then return tier == targetTier end
     local tMeta = RARITY_META[tier]
@@ -385,22 +452,28 @@ local function syncRaritiesFromIndex()
     return count
 end
 
+-- Rebuilt lazily: on autoexec the map may not be streamed in yet when the hub boots.
 local STAGE_BOUNDS = {}
-do
+local function rebuildStageBounds()
     local stages = workspace:FindFirstChild("Stages")
-    if stages then
-        for _, st in ipairs(stages:GetChildren()) do
-            local num = tonumber(string.match(st.Name, "^Stage(%d+)$"))
-            local sz  = st:GetAttribute("StartZ")
-            local ez  = st:GetAttribute("EndZ")
-            if num and type(sz) == "number" and type(ez) == "number" then
-                STAGE_BOUNDS[#STAGE_BOUNDS+1] = {
-                    stage=num, minZ=math.min(sz,ez), maxZ=math.max(sz,ez)
-                }
-            end
+    if not stages then return end
+    local out = {}
+    for _, st in ipairs(stages:GetChildren()) do
+        local num = tonumber(string.match(st.Name, "^Stage(%d+)$"))
+        local sz  = st:GetAttribute("StartZ")
+        local ez  = st:GetAttribute("EndZ")
+        if num and type(sz) == "number" and type(ez) == "number" then
+            out[#out+1] = { stage=num, minZ=math.min(sz,ez), maxZ=math.max(sz,ez) }
         end
-        table.sort(STAGE_BOUNDS, function(a,b) return a.stage < b.stage end)
     end
+    table.sort(out, function(a,b) return a.stage < b.stage end)
+    if #out > 0 then STAGE_BOUNDS = out end
+end
+rebuildStageBounds()
+
+local function maxStage()
+    local last = STAGE_BOUNDS[#STAGE_BOUNDS]
+    return math.max(MIN_STAGES, last and last.stage or 0)
 end
 
 local function getStageAtZ(z)
@@ -409,11 +482,11 @@ local function getStageAtZ(z)
         if z >= b.minZ and z <= b.maxZ then return b.stage end
     end
     if z < 124 then return 1 end
-    return math.clamp(math.floor((z-28)/96)+1, 1, 18)
+    return math.clamp(math.floor((z-28)/96)+1, 1, maxStage())
 end
 
 local function getStageCenterPos(stageNum)
-    stageNum = math.clamp(math.floor(tonumber(stageNum) or 1), 1, 18)
+    stageNum = math.clamp(math.floor(tonumber(stageNum) or 1), 1, maxStage())
     for i = 1, #STAGE_BOUNDS do
         local b = STAGE_BOUNDS[i]
         if b.stage == stageNum then
@@ -441,7 +514,7 @@ end
 local function passesArea(stage, force)
     if not force and not getVal("area_filter_on") then return true end
     if not stage then return false end
-    local a, b = getVal("area_min_stage") or 1, getVal("area_max_stage") or 18
+    local a, b = getVal("area_min_stage") or 1, getVal("area_max_stage") or maxStage()
     return stage >= math.min(a,b) and stage <= math.max(a,b)
 end
 
@@ -471,10 +544,22 @@ State.maxRangeZ = computeMaxRangeZ()
 -- CONFIG
 -- ============================================================
 
-local function saveConfig()
-    local data = {}
+local function configSnapshot()
+    local parts = {}
+    for _, id in ipairs(WIDGET_IDS) do parts[#parts+1] = id.."="..tostring(getVal(id)) end
+    return table.concat(parts, ";")
+end
+
+local function writeConfig()
+    local data = { _ver = CONFIG_VER }
     for _, id in ipairs(WIDGET_IDS) do data[id] = getVal(id) end
-    writefile(CONFIG_FILE, HttpService:JSONEncode(data))
+    local ok = pcall(function() writefile(CONFIG_FILE, HttpService:JSONEncode(data)) end)
+    if ok then State.lastCfgSnap = configSnapshot() end
+    return ok
+end
+
+local function saveConfig()
+    writeConfig()
     pcall(function() notify(TAB_NAME, "Config saved ("..HUB_VERSION..").", 2.5) end)
 end
 
@@ -482,17 +567,26 @@ local function loadConfig(silent)
     if not isfile(CONFIG_FILE) then return false end
     local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end)
     if not (ok and type(data) == "table") then return false end
+    if data._ver ~= CONFIG_VER then
+        -- v3 list ended at Mystery (index 8); new tiers were inserted before it.
+        for _, k in ipairs({ "autoshot_rarity", "esp_rarity" }) do
+            if data[k] == 8 then data[k] = #RARITIES - 1 end
+        end
+        if data.area_max_stage == 18 then data.area_max_stage = MIN_STAGES end
+    end
     for _, id in ipairs(WIDGET_IDS) do
         if data[id] ~= nil and type(data[id]) == type(DEFAULTS[id]) then
-            UI.SetValue(id, data[id])
+            setVal(id, data[id])
         end
     end
+    -- Auto Shot only resumes on its own through Range Farm.
+    if silent and data.range_farm_on ~= true then setVal("autoshot_on", false) end
     if not silent then pcall(function() notify(TAB_NAME, "Config loaded.", 2.5) end) end
     return true
 end
 
 local function resetDefaults()
-    for id, val in pairs(DEFAULTS) do UI.SetValue(id, val) end
+    for id, val in pairs(DEFAULTS) do setVal(id, val) end
     pcall(function() notify(TAB_NAME, "Defaults restored.", 2.5) end)
 end
 
@@ -534,6 +628,129 @@ local function buyBestGunsAndReturn(silent)
         pcall(function() notify(TAB_NAME, "Best gun synced.", 2.5) end)
     end
 end
+
+-- ============================================================
+-- PETS: EQUIP BEST + SELL ALL  (Hybrid, EggAction remote)
+-- ============================================================
+-- Same calls the game's Inventory module makes. Server-side SellAll only sells pets that are
+-- NOT equipped and NOT Limited, and remotes from one client are handled in order, so firing
+-- EquipBest first guarantees the best pets are on the plot before the sale.
+
+local function sellPadPos()
+    local pad = workspace:FindFirstChild("Spawn")
+    pad = pad and pad:FindFirstChild("SellShop")
+    pad = pad and pad:FindFirstChild("SellPad")
+    local ok, pos = pcall(function() return pad.Position end)
+    return ok and pos or nil
+end
+
+local function sellAllButton()
+    local pg   = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sa   = pg and pg:FindFirstChild("SellAnimals")
+    local body = sa and sa:FindFirstChild("Body")
+    local c    = body and body:FindFirstChild("Container")
+    local ct   = c and c:FindFirstChild("Content")
+    local v    = ct and ct:FindFirstChild("Value")
+    return v and v:FindFirstChild("SellAll")
+end
+
+-- The Sell window only scales in while the client is inside the pad zone, which is also
+-- when the server accepts SellAll. Its "SELL ALL (n)" caption is the live sellable count.
+local function sellWindowOpen()
+    local b = sellAllButton()
+    if not b then return false end
+    local ok, sz = pcall(function() return b.AbsoluteSize end)
+    return ok and sz ~= nil and sz.X > 40
+end
+
+local function sellableCount()
+    local b = sellAllButton()
+    if not b then return nil end
+    for _, d in ipairs(b:GetDescendants()) do
+        if d.ClassName == "TextLabel" then
+            local n = tonumber(string.match(tostring(d.Text or ""), "SELL ALL%s*%((%d+)%)"))
+            if n then return n end
+        end
+    end
+    return nil
+end
+
+local function runPetCycle(doSell)
+    if State.busy or not isHybridMode() then return end
+    State.lastPetCycleAt = tick()
+    if not fireRemote("EggAction", "EquipBest") then
+        State.status = "EquipBest failed (pets kept safe)"
+        return
+    end
+    State.status = "EquipBest fired"
+    if not doSell then return end
+
+    State.busy = true
+    local ok, err = pcall(function()
+        task.wait(1)
+        local hrp  = getHRP()
+        local back = hrp and hrp.Position
+        local pad  = sellPadPos()
+        if not pad then State.status = "SellPad not found" return end
+
+        teleportTo(pad + Vector3.new(0, 3, 0))
+        for _ = 1, 40 do
+            if sellWindowOpen() then break end
+            task.wait(0.1)
+        end
+        -- Give the server time to see us standing on the pad before selling.
+        task.wait(1.2)
+
+        local before = sellableCount()
+        local sold = false
+        if before == 0 then
+            State.status = "Nothing to sell (backpack empty)"
+            sold = true
+        else
+            for attempt = 1, 4 do
+                fireRemote("EggAction", "SellAll")
+                task.wait(1)
+                local now = sellableCount()
+                if now == 0 or (before and now and now < before) then
+                    State.status = string.format("Sold %s pets (equipped kept)", tostring(before or "?"))
+                    sold = true
+                    break
+                end
+                if now == nil then
+                    State.status = "Sold (could not read count)"
+                    sold = true
+                    break
+                end
+                State.status = string.format("SellAll retry %d...", attempt)
+                teleportTo(pad + Vector3.new(0, 3, 0))
+                task.wait(0.8)
+            end
+            if not sold then State.status = "SellAll refused by server" end
+        end
+
+        if getVal("autoshot_on") then
+            teleportTo(POS_SCOPE_EXIT)
+        elseif back then
+            teleportTo(back + Vector3.new(0, 1.5, 0))
+        end
+    end)
+    if not ok then State.status = "Pet cycle error: "..tostring(err) end
+    State.didMaxScope = false
+    State.busy = false
+end
+
+task.spawn(function()
+    while isAlive() do
+        local eq, sell = getVal("auto_equip_best"), getVal("auto_sell_pets")
+        if (eq or sell) and LocalPlayer and isHybridMode() then
+            local every = math.max(1, tonumber(getVal("pet_cycle_min")) or 5) * 60
+            if (tick() - State.lastPetCycleAt) >= every and (tick() - State.charSeenAt) > 5 then
+                runPetCycle(sell)
+            end
+        end
+        task.wait(1)
+    end
+end)
 
 -- ============================================================
 -- AFK BUTTON FINDER
@@ -627,8 +844,34 @@ end
 
 task.spawn(function()
     local firstRun = true
+    local lastStageScan = 0
     while isAlive() do
         local now = tick()
+
+        -- Survive server hops / respawns: refresh refs and reset per-server state.
+        LocalPlayer = Players.LocalPlayer or LocalPlayer
+        Camera      = workspace.CurrentCamera or Camera
+        local job = game.JobId
+        if job and job ~= "" and job ~= State.jobId then
+            if State.jobId ~= nil then
+                State.baseSnipe, State.posHistory, State.recentlyShot = nil, {}, {}
+                State.activeTarget, State.didMaxScope, State.preScopePos = nil, false, nil
+                STAGE_BOUNDS = {}
+                firstRun = true
+            end
+            State.jobId = job
+        end
+        -- Instance wrappers aren't stable for == in Matcha, so detect spawn as missing -> present.
+        local hasHrp = getHRP() ~= nil
+        if hasHrp and not State.hadHrp then
+            State.charSeenAt  = now
+            State.didMaxScope = false
+        end
+        State.hadHrp = hasHrp
+        if (#STAGE_BOUNDS == 0 and (now - lastStageScan) >= 2) or (now - lastStageScan) >= 30 then
+            lastStageScan = now
+            rebuildStageBounds()
+        end
 
         if firstRun or (now - State.lastIndexSync) >= 60 then
             firstRun = false
@@ -693,6 +936,11 @@ task.spawn(function()
         for hid in pairs(State.posHistory) do
             if not seen[hid] then State.posHistory[hid] = nil end
         end
+        -- ESP has a fixed slot pool: rarest first so Ancient+ never get cut off in a crowded herd.
+        table.sort(out, function(a, b)
+            if a.rank ~= b.rank then return a.rank > b.rank end
+            return a.value > b.value
+        end)
         State.herd = out
 
         if LocalPlayer then
@@ -764,14 +1012,15 @@ end
 
 task.spawn(function()
     while isAlive() do
-        if getVal("afk_tap_on") and LocalPlayer then tickAfkTap() end
+        if getVal("afk_tap_on") and LocalPlayer and not State.busy then tickAfkTap() end
         task.wait(math.max(0.1, tonumber(getVal("afk_tap_delay")) or 0.8))
     end
 end)
 
 task.spawn(function()
     while isAlive() do
-        if getVal("anti_afk_on") and (tick()-State.lastAntiAfkAt) >= 45 then
+        local rangeAfk = getVal("range_farm_on") and getVal("range_farm_antiafk")
+        if (getVal("anti_afk_on") or rangeAfk) and (tick()-State.lastAntiAfkAt) >= 45 then
             State.lastAntiAfkAt = tick()
             if isrbxactive() then
                 mousemoverel(1,0) task.wait(0.03) mousemoverel(-1,0)
@@ -793,13 +1042,35 @@ task.spawn(function()
         local f8Down = isrbxactive() and iskeypressed(VK_F8)
         if f8Down and not State.f8Held then
             State.f8Held = true
-            if getVal("autoshot_on") then UI.SetValue("autoshot_on", false) end
+            setVal("range_farm_on", false)
+            if getVal("autoshot_on") then setVal("autoshot_on", false) end
             exitScopeLine()
         elseif not f8Down then
             State.f8Held = false
         end
 
-        local autoOn = getVal("autoshot_on")
+        local autoOn    = getVal("autoshot_on")
+        local rangeFarm = getVal("range_farm_on")
+
+        -- Range Farm drives Auto Shot. Turning Auto Shot off by hand also turns Range Farm off,
+        -- otherwise the next tick would switch it right back on.
+        if rangeFarm then
+            if State.wasAutoShot and not autoOn then
+                setVal("range_farm_on", false)
+                rangeFarm = false
+            elseif not autoOn then
+                setVal("autoshot_on", true)
+                autoOn = true
+            end
+        end
+
+        -- After a server hop/respawn the map streams in late: TPing too early lands in the void.
+        local gated = State.busy or (autoOn and rangeFarm and (not getHRP() or (tick() - State.charSeenAt) < 3))
+        -- Must always yield here: a non-yielding loop freezes Matcha's whole scheduler.
+        if gated then
+            if not State.busy then State.status = "Range Farm: waiting for character" end
+            task.wait(0.3)
+        end
 
         if State.wasAutoShot and not autoOn then
             State.activeTarget = nil
@@ -812,14 +1083,16 @@ task.spawn(function()
         end
         State.wasAutoShot = autoOn
 
-        if autoOn and LocalPlayer then
+        if gated then
+            -- nothing: character not ready yet
+        elseif autoOn and LocalPlayer then
             local requestedMode = getVal("autoshot_mode") or 0
             local effectiveMode = (requestedMode == 1 and isHybridMode()) and 1 or 0
             local onLine = isOnScopeLine()
 
             if not onLine then
                 State.didMaxScope = false
-                if getVal("autoshot_auto_tp") then
+                if getVal("autoshot_auto_tp") or rangeFarm then
                     if enterScopeLine() then
                         State.status = "TP -> ScopeLine"
                         task.wait(0.6)
@@ -1037,7 +1310,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
     end
 
     -- Legit aim + click
-    if autoOn and shotMode == 0 then
+    if autoOn and shotMode == 0 and not State.busy then
         local t = State.activeTarget
         if t and t.part and t.part.Parent and isrbxactive() and Camera then
             local onLine = isOnScopeLine()
@@ -1193,17 +1466,20 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
                         local topX   = sPos.X - w*0.5
                         local topY   = sPos.Y - h*0.5
 
+                        local high = e.rank >= HIGH_TIER_RANK
+
                         if showBox then
-                            slot.box.Position = Vector2.new(topX,topY)
-                            slot.box.Size     = Vector2.new(w,h)
-                            slot.box.Color    = col
-                            slot.box.Visible  = true
+                            slot.box.Position  = Vector2.new(topX,topY)
+                            slot.box.Size      = Vector2.new(w,h)
+                            slot.box.Color     = col
+                            slot.box.Thickness = (high or locked) and 2.5 or 1.5
+                            slot.box.Visible   = true
                         else
                             slot.box.Visible = false
                         end
 
                         if showName then
-                            local tag = locked and "[TARGET] " or ""
+                            local tag = locked and "[TARGET] " or (high and "!! " or "")
                             slot.nameTag.Text     = string.format("%s[S%d | %s] %s", tag, e.stage, e.tier, e.name)
                             slot.nameTag.Position = Vector2.new(sPos.X, topY-15)
                             slot.nameTag.Color    = col
@@ -1292,32 +1568,36 @@ UI.AddTab(TAB_NAME, function(tab)
 
     -- LEFT: paged automation
     local left = tab:Section("Automation "..HUB_VERSION, "Left",
-        { "Auto Shot", "Targeting", "Auto Tap x2", "Farm", "Teleports" }, 465)
+        { "Auto Shot", "Targeting", "Rarities", "Auto Tap x2", "Farm", "Teleports" }, 465)
 
     -- PAGE 0: AUTO SHOT
     if left.page == 0 then
-        left:Toggle("autoshot_on", "Auto Shot Animals", DEFAULTS.autoshot_on)
+        left:Toggle("range_farm_on", "Auto Range Farm (survives server hop)", getVal("range_farm_on"))
+        left:Tip("Keeps you on the ScopeLine shooting. Saved to config: with the hub in autoexec it resumes by itself on a new server")
+        left:Toggle("range_farm_antiafk", "Anti-AFK while Range Farming", getVal("range_farm_antiafk"))
+        left:Spacing()
+        left:Toggle("autoshot_on", "Auto Shot Animals", getVal("autoshot_on"))
         local skb = left:Keybind("autoshot_kb", VK_F7, "toggle")
         skb:AddToHotkey("Auto Shot", "autoshot_on")
         State.kbShot = skb
         left:Tip("F7 = toggle | F8 = exit ScopeLine")
         left:Spacing()
         if hybrid then
-            left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, DEFAULTS.autoshot_mode)
+            left:Combo("autoshot_mode", "Shot Mode", SHOT_MODES, getVal("autoshot_mode"))
             left:Tip("Legit = moves mouse & clicks | Silent = remote shot, no mouse pull. Both auto-TP and only hit within your reach")
-            left:Toggle("autoshot_auto_scope", "Auto Max Scope on Enter", DEFAULTS.autoshot_auto_scope)
+            left:Toggle("autoshot_auto_scope", "Auto Max Scope on Enter", getVal("autoshot_auto_scope"))
             left:Tip("Fires ScopeUse when you reach the ScopeLine")
         else
             left:Text("Shot Mode: Legit Aim + Click (External)")
             left:Tip("Silent mode needs 'With HybridMode' (right panel)")
         end
-        left:SliderFloat("autoshot_delay", "Shot Cooldown (s)", 0.2, 3.0, DEFAULTS.autoshot_delay, "%.2f")
+        left:SliderFloat("autoshot_delay", "Shot Cooldown (s)", 0.2, 3.0, getVal("autoshot_delay"), "%.2f")
         left:Tip("Lower = faster. Below ~0.3s the server may drop shots")
         left:Spacing()
-        left:Toggle("autoshot_auto_tp", "Auto Go to ScopeLine", DEFAULTS.autoshot_auto_tp)
-        left:Toggle("autoshot_exit_off", "Auto Exit Scope When Off", DEFAULTS.autoshot_exit_off)
-        left:Toggle("autoshot_aim_dot", "Aim Dot + Crosshair", DEFAULTS.autoshot_aim_dot)
-        left:Toggle("autoshot_hud", "Show Auto Shot HUD", DEFAULTS.autoshot_hud)
+        left:Toggle("autoshot_auto_tp", "Auto Go to ScopeLine", getVal("autoshot_auto_tp"))
+        left:Toggle("autoshot_exit_off", "Auto Exit Scope When Off", getVal("autoshot_exit_off"))
+        left:Toggle("autoshot_aim_dot", "Aim Dot + Crosshair", getVal("autoshot_aim_dot"))
+        left:Toggle("autoshot_hud", "Show Auto Shot HUD", getVal("autoshot_hud"))
         if hybrid then
             left:Spacing()
             left:Button("Max Scope Power Now", function()
@@ -1327,46 +1607,65 @@ UI.AddTab(TAB_NAME, function(tab)
 
     -- PAGE 1: TARGETING
     elseif left.page == 1 then
-        left:Combo("autoshot_filter", "Rarity Filter", FILTER_MODES, DEFAULTS.autoshot_filter)
-        left:Tip("All = any | Selected Only = exact | Min & Above = selected+")
-        left:Combo("autoshot_rarity", "Target Rarity", RARITIES, DEFAULTS.autoshot_rarity)
-        left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, DEFAULTS.autoshot_prio)
+        left:Combo("autoshot_filter", "Rarity Filter", FILTER_MODES, getVal("autoshot_filter"))
+        left:Tip("All = any | Selected Only = exact | Min & Above = selected+ | Custom List = ticks on the Rarities page")
+        left:Combo("autoshot_rarity", "Target Rarity", RARITIES, getVal("autoshot_rarity"))
+        left:Combo("autoshot_prio", "Target Priority", SHOT_PRIOS, getVal("autoshot_prio"))
         left:Spacing()
         left:Text("--- Area Filter ---")
-        left:Toggle("area_filter_on", "Filter by Area (Stages)", DEFAULTS.area_filter_on)
-        left:SliderInt("area_min_stage", "Min Stage", 1, 18, DEFAULTS.area_min_stage)
-        left:SliderInt("area_max_stage", "Max Stage", 1, 18, DEFAULTS.area_max_stage)
+        left:Toggle("area_filter_on", "Filter by Area (Stages)", getVal("area_filter_on"))
+        left:SliderInt("area_min_stage", "Min Stage", 1, maxStage(), getVal("area_min_stage"))
+        left:SliderInt("area_max_stage", "Max Stage", 1, maxStage(), getVal("area_max_stage"))
         local reach = getReachStage()
         left:Text("Your reach: up to Stage "..reach)
-        local a1, a2 = getVal("area_min_stage") or 1, getVal("area_max_stage") or 18
+        local a1, a2 = getVal("area_min_stage") or 1, getVal("area_max_stage") or maxStage()
         local lo, hi = math.min(a1,a2), math.max(a1,a2)
         if lo > reach then left:Text("WARNING: no stage in this area is in your range (Legit)")
         elseif hi > reach then left:Text(("WARNING: Stage %d-%d out of your range"):format(reach+1, hi)) end
         left:Tip("Both modes only hit animals within your reach")
         left:Spacing()
         left:Text("--- Legit Aim ---")
-        left:Toggle("autoshot_fov_circle", "Draw Aim FOV Circle", DEFAULTS.autoshot_fov_circle)
-        left:SliderInt("autoshot_fov",    "Aim FOV Radius (px)", 80, 1000, DEFAULTS.autoshot_fov)
-        left:SliderInt("autoshot_hit_px", "Trigger Hitbox (px)", 10, 80,   DEFAULTS.autoshot_hit_px)
+        left:Toggle("autoshot_fov_circle", "Draw Aim FOV Circle", getVal("autoshot_fov_circle"))
+        left:SliderInt("autoshot_fov",    "Aim FOV Radius (px)", 80, 1000, getVal("autoshot_fov"))
+        left:SliderInt("autoshot_hit_px", "Trigger Hitbox (px)", 10, 80,   getVal("autoshot_hit_px"))
         left:Tip("Clicks only when the target is this close to the crosshair")
-        left:SliderFloat("autoshot_smooth","Aim Smoothness",     0.15, 1.00, DEFAULTS.autoshot_smooth, "%.2f")
-        left:SliderFloat("autoshot_lead",  "Velocity Lead (s)",  0.00, 0.20, DEFAULTS.autoshot_lead,   "%.3f")
+        left:SliderFloat("autoshot_smooth","Aim Smoothness",     0.15, 1.00, getVal("autoshot_smooth"), "%.2f")
+        left:SliderFloat("autoshot_lead",  "Velocity Lead (s)",  0.00, 0.20, getVal("autoshot_lead"),   "%.3f")
         left:Tip("Lead also applies to Silent shot position")
 
-    -- PAGE 2: AUTO TAP x2
+    -- PAGE 2: RARITY CHECKLIST
     elseif left.page == 2 then
-        left:Toggle("afk_tap_on", "Auto Click Tap x2", DEFAULTS.afk_tap_on)
+        left:Text("Custom List: tick the rarities to shoot / show")
+        left:Tip("Used when Rarity Filter or ESP Filter = 'Custom List'")
+        for _, r in ipairs(RARITIES) do
+            left:Toggle("pick_"..r, r, getVal("pick_"..r))
+        end
+        left:Spacing()
+        left:Button("Only Ancient & Above", function()
+            for _, r in ipairs(RARITIES) do setVal("pick_"..r, RARITY_META[r].rank >= HIGH_TIER_RANK) end
+            setVal("autoshot_filter", 3)
+        end)
+        left:Button("Select All", function()
+            for _, r in ipairs(RARITIES) do setVal("pick_"..r, true) end
+        end)
+        left:Button("Clear All", function()
+            for _, r in ipairs(RARITIES) do setVal("pick_"..r, false) end
+        end)
+
+    -- PAGE 3: AUTO TAP x2
+    elseif left.page == 3 then
+        left:Toggle("afk_tap_on", "Auto Click Tap x2", getVal("afk_tap_on"))
         local kb = left:Keybind("afk_tap_kb", VK_F6, "toggle")
         kb:AddToHotkey("Auto Tap x2", "afk_tap_on")
         State.kbAfk = kb
         left:Tip(hybrid and "F6 = toggle | Hybrid: fires AfkBoost in a loop"
                          or "F6 = toggle | External: clicks the Tap x2 button")
-        left:SliderFloat("afk_tap_delay", "Tap Interval (s)", 0.1, 5.0, DEFAULTS.afk_tap_delay, "%.1f")
-        left:Toggle("afk_tap_only_afk", "Only While AFK Training", DEFAULTS.afk_tap_only_afk)
+        left:SliderFloat("afk_tap_delay", "Tap Interval (s)", 0.1, 5.0, getVal("afk_tap_delay"), "%.1f")
+        left:Toggle("afk_tap_only_afk", "Only While AFK Training", getVal("afk_tap_only_afk"))
         left:Spacing()
-        left:Toggle("anti_afk_on", "Anti-AFK Keep-Alive", DEFAULTS.anti_afk_on)
-        left:Toggle("skip_fade_anim", "Skip Area Fade Animation", DEFAULTS.skip_fade_anim)
-        left:Toggle("skip_egg_anim", "Auto-Skip Egg Cutscene", DEFAULTS.skip_egg_anim)
+        left:Toggle("anti_afk_on", "Anti-AFK Keep-Alive", getVal("anti_afk_on"))
+        left:Toggle("skip_fade_anim", "Skip Area Fade Animation", getVal("skip_fade_anim"))
+        left:Toggle("skip_egg_anim", "Auto-Skip Egg Cutscene", getVal("skip_egg_anim"))
         if hybrid then
             left:Spacing()
             left:Button("Trigger Tap x2 Once", function()
@@ -1379,17 +1678,24 @@ UI.AddTab(TAB_NAME, function(tab)
             end)
         end
 
-    -- PAGE 3: FARM
-    elseif left.page == 3 then
+    -- PAGE 4: FARM
+    elseif left.page == 4 then
         if hybrid then
-            left:Toggle("auto_farm_upgrade", "Auto Upgrade Farm",          DEFAULTS.auto_farm_upgrade)
-            left:Toggle("auto_buy_gun",      "Auto Buy & Equip Best Gun",  DEFAULTS.auto_buy_gun)
-            left:Toggle("auto_afk_upgrade",  "Auto Upgrade AFK Dummy",     DEFAULTS.auto_afk_upgrade)
+            left:Toggle("auto_equip_best", "Auto Equip Best Pets",    getVal("auto_equip_best"))
+            left:Toggle("auto_sell_pets",  "Auto Sell Backpack Pets", getVal("auto_sell_pets"))
+            left:Tip("Always fires EquipBest first; only unequipped, non-Limited pets get sold. If EquipBest fails, nothing is sold")
+            left:SliderInt("pet_cycle_min", "Pets Every (minutes)", 1, 30, getVal("pet_cycle_min"))
+            left:Button("Equip Best + Sell Now", function() task.spawn(function() runPetCycle(true) end) end)
+            left:Button("Equip Best Now",        function() task.spawn(function() runPetCycle(false) end) end)
+            left:Spacing()
+            left:Toggle("auto_farm_upgrade", "Auto Upgrade Farm",          getVal("auto_farm_upgrade"))
+            left:Toggle("auto_buy_gun",      "Auto Buy & Equip Best Gun",  getVal("auto_buy_gun"))
+            left:Toggle("auto_afk_upgrade",  "Auto Upgrade AFK Dummy",     getVal("auto_afk_upgrade"))
             left:Tip("Upgrades fire blind: the server rejects what you can't afford")
-            left:Toggle("auto_freechest",    "Auto Claim Free Chest",      DEFAULTS.auto_freechest)
-            left:Toggle("auto_offline",      "Auto Claim Offline Cash",    DEFAULTS.auto_offline)
-            left:Toggle("auto_bounty",       "Auto Claim Bounties (1-3)",  DEFAULTS.auto_bounty)
-            left:Toggle("auto_lucky_snipe",  "Lucky Snipe on Silent Shots",DEFAULTS.auto_lucky_snipe)
+            left:Toggle("auto_freechest",    "Auto Claim Free Chest",      getVal("auto_freechest"))
+            left:Toggle("auto_offline",      "Auto Claim Offline Cash",    getVal("auto_offline"))
+            left:Toggle("auto_bounty",       "Auto Claim Bounties (1-3)",  getVal("auto_bounty"))
+            left:Toggle("auto_lucky_snipe",  "Lucky Snipe on Silent Shots",getVal("auto_lucky_snipe"))
             left:Spacing()
             left:Button("TP, Buy & Equip Best Gun", function()
                 task.spawn(function() pcall(buyBestGunsAndReturn, false) end)
@@ -1409,12 +1715,13 @@ UI.AddTab(TAB_NAME, function(tab)
             left:Text("- ESP + Aim Dot, all Teleports")
         end
 
-    -- PAGE 4: TELEPORTS
-    elseif left.page == 4 then
+    -- PAGE 5: TELEPORTS
+    elseif left.page == 5 then
         left:Button("TP -> ScopeLine", function() task.spawn(enterScopeLine) end)
         left:Button("Exit ScopeLine [F8]", function()
             task.spawn(function()
-                if getVal("autoshot_on") then UI.SetValue("autoshot_on", false) end
+                setVal("range_farm_on", false)
+            if getVal("autoshot_on") then setVal("autoshot_on", false) end
                 exitScopeLine()
             end)
         end)
@@ -1427,7 +1734,7 @@ UI.AddTab(TAB_NAME, function(tab)
         left:Button("TP -> GunShop",   function() task.spawn(function() teleportTo(POS_GUNSHOP)   end) end)
         left:Button("TP -> FreeChest", function() task.spawn(function() teleportTo(POS_FREECHEST) end) end)
         left:Spacing()
-        left:SliderInt("tp_stage_num", "Target Stage", 1, 18, DEFAULTS.tp_stage_num)
+        left:SliderInt("tp_stage_num", "Target Stage", 1, maxStage(), getVal("tp_stage_num"))
         if (getVal("tp_stage_num") or 1) > getReachStage() then left:Text(("Stage %d is beyond your reach (max Stage %d)"):format(getVal("tp_stage_num"), getReachStage())) end
         left:Button("TP -> Selected Stage", function()
             task.spawn(function()
@@ -1439,23 +1746,23 @@ UI.AddTab(TAB_NAME, function(tab)
 
     -- RIGHT: MODE
     local mode = tab:Section("Mode", "Right")
-    mode:Combo("exec_mode", "Execution Mode", EXEC_MODES, DEFAULTS.exec_mode)
+    mode:Combo("exec_mode", "Execution Mode", EXEC_MODES, getVal("exec_mode"))
     mode:Tip("'With HybridMode' only if Hybrid Mode is ON in Matcha")
 
     -- RIGHT: ESP
     local esp = tab:Section("Rarity & Value ESP", "Right")
-    esp:Toggle("esp_on",          "Enable ESP",           DEFAULTS.esp_on)
-    esp:Combo("esp_filter",       "Filter",               FILTER_MODES, DEFAULTS.esp_filter)
-    esp:Combo("esp_rarity",       "Rarity",               RARITIES,     DEFAULTS.esp_rarity)
-    esp:Toggle("esp_in_range",    "In-Range Only",        DEFAULTS.esp_in_range)
-    esp:Toggle("esp_area_filter", "Area Filter Only",     DEFAULTS.esp_area_filter)
-    esp:Toggle("esp_box",         "2D Boxes",             DEFAULTS.esp_box)
-    esp:Toggle("esp_name",        "Stage, Rarity & Name", DEFAULTS.esp_name)
-    esp:Toggle("esp_dist",        "Distance & Range",     DEFAULTS.esp_dist)
-    esp:Toggle("esp_value",       "Est. Cash/s",          DEFAULTS.esp_value)
-    esp:Toggle("esp_tracers",     "Tracers",              DEFAULTS.esp_tracers)
-    esp:Toggle("esp_target_line", "Target Snap Line",     DEFAULTS.esp_target_line)
-    esp:SliderInt("esp_max_dist", "Max Distance", 100, 2500, DEFAULTS.esp_max_dist)
+    esp:Toggle("esp_on",          "Enable ESP",           getVal("esp_on"))
+    esp:Combo("esp_filter",       "Filter",               FILTER_MODES, getVal("esp_filter"))
+    esp:Combo("esp_rarity",       "Rarity",               RARITIES,     getVal("esp_rarity"))
+    esp:Toggle("esp_in_range",    "In-Range Only",        getVal("esp_in_range"))
+    esp:Toggle("esp_area_filter", "Area Filter Only",     getVal("esp_area_filter"))
+    esp:Toggle("esp_box",         "2D Boxes",             getVal("esp_box"))
+    esp:Toggle("esp_name",        "Stage, Rarity & Name", getVal("esp_name"))
+    esp:Toggle("esp_dist",        "Distance & Range",     getVal("esp_dist"))
+    esp:Toggle("esp_value",       "Est. Cash/s",          getVal("esp_value"))
+    esp:Toggle("esp_tracers",     "Tracers",              getVal("esp_tracers"))
+    esp:Toggle("esp_target_line", "Target Snap Line",     getVal("esp_target_line"))
+    esp:SliderInt("esp_max_dist", "Max Distance", 100, 2500, getVal("esp_max_dist"))
 
     -- RIGHT: STATUS & CONFIG
     local stat = tab:Section("Status & Config", "Right")
@@ -1464,7 +1771,10 @@ UI.AddTab(TAB_NAME, function(tab)
     stat:Text(State.uiStatText.boostLine)
     stat:Text(State.uiStatText.moneyLine)
     stat:Text(State.uiStatText.farmLine)
+    stat:Text("Range Farm: "..(getVal("range_farm_on") and "ON" or "OFF"))
     stat:Text("Status: "..State.status)
+    stat:Toggle("autosave_cfg", "Auto-Save Config", getVal("autosave_cfg"))
+    stat:Tip("Needed for Range Farm to resume after a server hop")
     stat:Button("Save Config",    saveConfig)
     stat:Button("Load Config",    function() loadConfig(false) end)
     stat:Button("Reset Defaults", resetDefaults)
@@ -1472,5 +1782,26 @@ UI.AddTab(TAB_NAME, function(tab)
 end)
 
 loadConfig(true)
+State.lastCfgSnap = configSnapshot()
+State.cfgReady    = true
+
+-- Autosave starts only after loadConfig so a fresh boot can never overwrite the saved file with defaults.
+task.spawn(function()
+    local wasOn = getVal("autosave_cfg")
+    while isAlive() do
+        task.wait(3)
+        local on = getVal("autosave_cfg")
+        -- One last write when it gets switched off, so the OFF itself is remembered.
+        if State.cfgReady and (on or wasOn) then
+            local snap = configSnapshot()
+            if snap ~= State.lastCfgSnap then writeConfig() end
+        end
+        wasOn = on
+    end
+end)
+
+if getVal("range_farm_on") then
+    pcall(function() notify(TAB_NAME, "Range Farm resumed (saved config).", 4) end)
+end
 pcall(function() notify(TAB_NAME, HUB_VERSION.." Loaded! F6=Tap | F7=Shot | F8=Exit", 4) end)
 print("[SnipeForAnimalsHub "..HUB_VERSION.."] Loaded | Index: "..tostring(State.mappedCount).." | Stages: "..tostring(#STAGE_BOUNDS))
